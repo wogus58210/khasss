@@ -28,7 +28,7 @@ def process(job_id, tasks, min_depth):
     for i, (name, path, species) in enumerate(tasks):
         with lock:
             jobs[job_id]["current"] = name
-        row = core.analyze(name, path, species, WORK / job_id / f"{i:03d}", min_depth)
+        row = core.analyze(name, path, species, WORK / job_id / f"{i:03d}", min_depth[species])
         with lock:
             jobs[job_id]["rows"].append(row)
     for path in {t[1] for t in tasks}:
@@ -48,14 +48,14 @@ def create_job():
     species = {"both": ["ecoli", "salmonella"]}.get(
         request.form.get("species"), [request.form.get("species")])
     try:
-        min_depth = float(request.form.get("min_depth", 20))
+        min_depth = {s: float(request.form.get(f"min_depth_{s}", 20)) for s in core.RUNNERS}
     except ValueError:
-        min_depth = -1
+        min_depth = {"": -1}
     if not files:
         return jsonify(error="FASTQ 파일을 선택하세요."), 400
     if any(s not in core.RUNNERS for s in species):
         return jsonify(error="균종을 선택하세요."), 400
-    if not 0 <= min_depth < float("inf"):
+    if not all(0 <= d < float("inf") for d in min_depth.values()):
         return jsonify(error="최소 depth는 0 이상의 숫자여야 합니다."), 400
     bad = [f.filename for f in files if not samples.is_fastq(f.filename)]
     if bad:

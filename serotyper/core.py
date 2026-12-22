@@ -23,7 +23,7 @@ FROZEN = getattr(sys, "frozen", False)
 RUNTIME = Path(os.environ.get("SEROTYPER_RUNTIME") or
                (Path(sys.executable).parent if FROZEN else ROOT) / "runtime")
 TIMEOUT = 3600
-TOOLS_VERSION = "1"  # 도구나 DB를 바꾸면 올린다 (윈도우에서 다시 복사)
+TOOLS_VERSION = "2"  # 도구나 DB를 바꾸면 올린다 (윈도우에서 다시 복사)
 
 OK, REVIEW, FAIL, ERROR = "판정", "재확인", "판정불가", "오류"
 
@@ -54,7 +54,7 @@ def safe_root():
         dest = Path(base) / "Serotyper" / f"tools-{TOOLS_VERSION}"
         try:
             if not (dest / "ready").exists():
-                for name in ("ss2", "stf", "serotypefinder_db"):
+                for name in ("ss2", "ss2_kma", "stf", "serotypefinder_db"):
                     shutil.copytree(RUNTIME / name, dest / name, dirs_exist_ok=True)
                 (dest / "ready").touch()
             _safe = dest
@@ -122,6 +122,7 @@ def _command(env_dir, script):
 
 
 def _run(env_name, script, args, log, cancel=None):
+    """env_name 환경에서 도구를 실행한다. script가 None이면 KMA를 직접 실행한다."""
     env_dir = RUNTIME / env_name
     bin_dir = RUNTIME / "usr/bin" if IS_WIN else env_dir / "bin"
     env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
@@ -132,7 +133,8 @@ def _run(env_name, script, args, log, cancel=None):
         kw["creationflags"] = subprocess.CREATE_NO_WINDOW
     else:
         kw["start_new_session"] = True
-    cmd = [str(c) for c in (*_command(env_dir, script), *args)]
+    tool = _command(env_dir, script) if script else [bin_dir / ("kma.exe" if IS_WIN else "kma")]
+    cmd = [str(c) for c in (*tool, *args)]
     with open(log, "w", encoding="utf-8") as fh:
         p = subprocess.Popen(cmd, env=env, cwd=Path(log).parent, stdin=subprocess.DEVNULL,
                              stdout=fh, stderr=subprocess.STDOUT, **kw)
@@ -150,7 +152,7 @@ def _run(env_name, script, args, log, cancel=None):
                     raise RuntimeError("분석 시간이 초과되었습니다.") from None
     if p.returncode:
         tail = Path(log).read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:]
-        raise RuntimeError(f"{script} 실행 실패: {' '.join(tail)}")
+        raise RuntimeError(f"{script or 'KMA'} 실행 실패: {' '.join(tail)}")
 
 
 def _kill_tree(p):
@@ -165,15 +167,15 @@ def _kill_tree(p):
 
 # ---------- 대장균 ----------
 
-def read_depths(res_file):
-    """KMA .res 파일에서 {ref 이름: depth}를 읽는다."""
+def read_res(res_file):
+    """KMA .res 파일에서 {ref 이름: (identity, coverage, depth)}를 읽는다."""
     with open(res_file) as fh:
         header = fh.readline().lstrip("#").strip().split("\t")
         if "Depth" not in header:  # KMA가 중간에 실패하면 빈 파일이 남는다. '검출 안 됨'으로 오해하면 안 된다.
             raise RuntimeError("KMA가 결과를 만들지 못했습니다.")
-        col = header.index("Depth")
+        cols = [header.index(c) for c in ("Template_Identity", "Template_Coverage", "Depth")]
         rows = (line.rstrip("\n").split("\t") for line in fh if line.strip())
-        return {r[0].strip(): float(r[col]) for r in rows}
+        return {r[0].strip(): tuple(float(r[c]) for c in cols) for r in rows}
 
 
 def summarize_ecoli(results, depths, min_depth):
@@ -216,11 +218,76 @@ def run_ecoli(reads, outdir, min_depth, cancel=None):
     depths = {}
     for db in ("O_type", "H_type"):
         for f in outdir.glob(f"kma_{db}_*.res"):
-            depths.update(read_depths(f))
+            depths.update({name: v[2] for name, v in read_res(f).items()})
     return summarize_ecoli(data["serotypefinder"]["results"], depths, min_depth)
 
 
 # ---------- 살모넬라 ----------
+
+MIX_RATIO = 0.1  # 다른 항원의 depth가 판정 항원의 이 비율 이상이면 혼합 의심
+
+# SeqSero2가 여러 유전자를 조합해 정하는 O group: 필요한 유전자 묶음(각 묶음에서 하나 이상)
+_WBAV = ("O-9,46_wbaV",)
+_WZY946 = ("O-9,46_wzy",)
+O_GENES = {"2": [_WBAV], "9": [_WBAV], "9,46": [_WBAV, _WZY946], "9,46,27": [_WBAV, ("O-9,46,27_partial_wzy",)],
+           "3,10": [("O-3,10_wzx",), _WZY946], "1,3,19": [("O-3,10_wzx",), _WZY946]}
+# 함께 나와도 혼합이 아닌 O ref
+O_RELATED = {"2": {"9", "9,46"}, "9": {"9,46"}, "9,46": {"9"}, "9,46,27": {"9", "9,46"},
+             "3,10": {"1,3,19", "9,46"}, "1,3,19": {"3,10", "9,46"}, "4": {"9,46,27"}}
+
+
+def salmonella_target(ref):
+    """SeqSero2 ref 이름 → (항목, 유전자, 항원). 보조 유전자는 항목이 빈 문자열."""
+    head, _, rest = ref.partition("_")
+    if head in ("fliC", "fljB"):
+        return ("H1" if head == "fliC" else "H2"), head, rest.split("_")[0]
+    if head.startswith("O-"):
+        return "O", re.split(r"_\d+$", rest)[0].strip("_").split("-from")[0], head[2:]
+    return "", head, ""
+
+
+def check_salmonella_depth(result, res, min_depth):
+    """SeqSero2의 판정을 ref align depth로 확인한다. 혈청형 이름은 바꾸지 않는다."""
+    hits, by_antigen = [], {"O": defaultdict(float), "H1": defaultdict(float), "H2": defaultdict(float)}
+    for ref, (identity, coverage, depth) in res.items():
+        target, gene, antigen = salmonella_target(ref)
+        hits.append({"target": target, "ref": ref, "gene": gene, "serotype": antigen,
+                     "identity": identity, "coverage": coverage, "depth": round(depth, 1)})
+        # O-1,3,19_not_in_3,10 등은 짧은 구분용 표지라 O group depth에 넣지 않는다.
+        if target and not (target == "O" and "not_in" in gene):
+            by_antigen[target][antigen] += depth
+    order = {"O": 0, "H1": 1, "H2": 2, "": 3}
+    result["hits"] = sorted(hits, key=lambda h: (order[h["target"]], -h["depth"]))
+
+    called, low, flags = {}, [], []
+    for target, found in by_antigen.items():
+        call = result[target]
+        if call in ("", "-"):
+            depth = None
+        elif target == "O" and call in O_GENES:
+            depth = min(sum(v[2] for ref, v in res.items() if ref.startswith(genes)) for genes in O_GENES[call])
+        else:
+            depth = found[call]
+        if depth is not None:
+            called[target] = depth
+            if depth < min_depth:
+                low.append(f"{target} {call} {depth:.1f}x")
+        ignore = {call} | (O_RELATED.get(call, set()) if target == "O" else set())
+        limit = max(min_depth, 1, MIX_RATIO * (depth or 0))
+        other = sorted((a for a, d in found.items() if a not in ignore and d >= limit), key=lambda a: -found[a])
+        if other:
+            flags.append(f"혼합 의심 – 다른 {target}: " + ", ".join(f"{a} ({found[a]:.0f}x)" for a in other))
+    if low:
+        flags.insert(0, "depth 부족: " + ", ".join(low))
+    if flags:
+        result["notes"] = "; ".join(flags + ([result["notes"]] if result["notes"] else []))
+    if called and len(low) == len(called):
+        result["notes"] = f"SeqSero2 결과 {result['serotype']}; " + result["notes"]
+        result.update(status=FAIL, serotype="-", O="-", H1="-", H2="-")
+    elif flags and result["status"] == OK:
+        result["status"] = REVIEW
+    return result
+
 
 def summarize_salmonella(row):
     o, h1, h2 = (row[k].strip() for k in (
@@ -267,7 +334,12 @@ def run_salmonella(reads, outdir, min_depth, cancel=None):
     _run("ss2", "SeqSero2_package.py", ["-m", "k", "-t", "5", "-i", reads, "-d", outdir / "result"],
          outdir / "run.log", cancel)
     with open(outdir / "result/SeqSero_result.tsv", newline="", encoding="utf-8") as fh:
-        return summarize_salmonella(next(csv.DictReader(fh, delimiter="\t")))
+        result = summarize_salmonella(next(csv.DictReader(fh, delimiter="\t")))
+    # SerotypeFinder가 KMA를 부를 때와 같은 옵션
+    _run("stf", None, ["-t_db", safe_root() / "ss2_kma/ref", "-i", reads, "-o", outdir / "kma", "-e", "1.0",
+                       "-mrs", "0.75", "-gapopen", "-5", "-gapextend", "-1", "-penalty", "-3", "-reward", "1"],
+         outdir / "run.log", cancel)
+    return check_salmonella_depth(result, read_res(outdir / "kma.res"), min_depth)
 
 
 RUNNERS = {"ecoli": ("대장균", run_ecoli), "salmonella": ("살모넬라", run_salmonella)}

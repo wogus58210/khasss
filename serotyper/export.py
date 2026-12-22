@@ -5,15 +5,16 @@ from openpyxl.styles import Font
 COLUMNS = [("sample", "샘플"), ("species", "균종"), ("status", "상태"), ("serotype", "혈청형"),
            ("O", "O"), ("H1", "H / H1"), ("H2", "H2"), ("reads", "read 수"),
            ("notes", "확인 사항"), ("tool", "분석 도구"), ("tool_note", "도구 원문 Note")]
-HIT_COLUMNS = [("ref", "Reference"), ("gene", "유전자"), ("serotype", "혈청형"),
+HIT_COLUMNS = [("ref", "Reference"), ("target", "항목"), ("gene", "유전자"), ("serotype", "항원"),
                ("identity", "Identity %"), ("coverage", "Coverage %"), ("depth", "Depth")]
 
 
-def workbook(rows, min_depth):
+def workbook(rows, min_depths):
+    """min_depths: {"ecoli": 20, "salmonella": 20}"""
     wb = Workbook()
     ws = wb.active
     ws.title = "결과"
-    detail = wb.create_sheet("대장균 상세")
+    detail = wb.create_sheet("Reference 상세")
 
     def add(sheet, values):
         n = sheet.max_row + 1
@@ -31,5 +32,5 @@ def workbook(rows, min_depth):
         add(ws, [row[k] for k, _ in COLUMNS])
         for h in row["hits"]:
             add(detail, [row["sample"]] + [h[k] for k, _ in HIT_COLUMNS])
-    add(ws, [f"최소 depth(대장균): {min_depth:g}x"])
+    add(ws, ["최소 depth: 대장균 {ecoli:g}x, 살모넬라 {salmonella:g}x".format(**min_depths)])
     return wb

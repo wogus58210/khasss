@@ -40,6 +40,9 @@ jobs:
           cd C:\st\runtime\serotypefinder_db; git checkout -q d9be114411a6561e8b5c43db292737c7275195f5
           foreach ($t in "O_type","H_type") { ..\usr\bin\kma_index.exe -i "$t.fsa" -o $t }
           Remove-Item -Recurse -Force .git
+          cd ..; mkdir ss2_kma | Out-Null
+          usr\bin\kma_index.exe -i ss2/seqsero2_db/H_and_O_and_specific_genes.fasta -o ss2_kma/ref
+          if (!(Test-Path ss2_kma\ref.comp.b)) { echo "::error::ss2_kma index 실패"; exit 1 }
       - name: 테스트
         timeout-minutes: 8
         shell: pwsh

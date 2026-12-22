@@ -116,9 +116,9 @@ def test_web(tmp_path, monkeypatch, ec):
     assert c.get("/jobs/none").status_code == 404
     seqs = [next(s for k, s in ec.items() if k.endswith(t)) for t in ("_O157", "_H7")]
     good = gzip.compress(reads(seqs, 60))
-    post = lambda files, **kw: c.post("/jobs", data=dict({"species": "ecoli", "min_depth": "20", "files": files}, **kw))
+    post = lambda files, **kw: c.post("/jobs", data=dict({"species": "ecoli", "files": files}, **kw))
     assert post([(io.BytesIO(b"x"), "a.txt")]).status_code == 400
-    assert post([(io.BytesIO(good), "a.fastq")], min_depth="nan").status_code == 400
+    assert post([(io.BytesIO(good), "a.fastq")], min_depth_salmonella="nan").status_code == 400
     assert post([(io.BytesIO(good), "a.fastq")], species="x").status_code == 400
     r = post([(io.BytesIO(good), "../=바코드01.fastq.gz"), (io.BytesIO(b"bad"), "barcode02.fastq")])
     url = "/jobs/" + r.json["id"]
@@ -136,4 +136,36 @@ def test_web(tmp_path, monkeypatch, ec):
 def test_failed_kma_is_an_error(tmp_path):
     (tmp_path / "x.res").touch()
     with pytest.raises(RuntimeError):
-        core.read_depths(tmp_path / "x.res")
+        core.read_res(tmp_path / "x.res")
+
+
+TYPHIMURIUM = ("O-4_wzx", "fliC_i_", "fljB_1,2_")
+
+
+def test_salmonella_low_depth_is_not_called(tmp_path, sal):
+    r = run(tmp_path, reads(pick(sal, *TYPHIMURIUM), 5), "salmonella")
+    assert r["status"] == core.FAIL and r["serotype"] == "-" and "depth 부족" in r["notes"], r
+    assert "Typhimurium" in r["notes"]
+
+
+def test_salmonella_one_weak_gene_needs_review(tmp_path, sal):
+    data = reads(pick(sal, *TYPHIMURIUM[:2]), 60) + reads(pick(sal, TYPHIMURIUM[2]), 5, 2)
+    r = run(tmp_path, data, "salmonella")
+    assert r["status"] == core.REVIEW and "depth 부족: H2 1,2" in r["notes"], r
+
+
+def test_salmonella_mix_needs_review(tmp_path, sal):
+    data = reads(pick(sal, *TYPHIMURIUM), 100) + reads(pick(sal, "O-7_wzy", "fliC_r_", "fljB_1,5_"), 30, 2)
+    r = run(tmp_path, data, "salmonella")
+    assert r["status"] == core.REVIEW, r
+    for text in ("다른 O: 7", "다른 H1: r", "다른 H2: 1,5"):
+        assert text in r["notes"], r["notes"]
+
+
+@pytest.mark.parametrize("genes,o", [
+    (("O-9,46_wbaV__", "O-9,46_wzy__"), "9,46"), (("O-3,10_wzx", "O-9,46_wzy__", "O-3,10_not"), "3,10"),
+    (("O-3,10_wzx", "O-9,46_wzy__", "O-1,3,19_not"), "1,3,19"), (("O-9,46_wbaV__", "tyr-O-2"), "2"),
+    (("O-9,46_wbaV__", "O-9,46,27_partial_wzy"), "9,46,27")])
+def test_salmonella_multi_gene_o_groups(tmp_path, sal, genes, o):
+    r = run(tmp_path, reads(pick(sal, *genes, "fliC_e,h", "fljB_1,5_"), 60), "salmonella")
+    assert r["O"] == o and "depth 부족" not in r["notes"] and "혼합" not in r["notes"], r

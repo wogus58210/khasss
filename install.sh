@@ -18,4 +18,6 @@ rm -rf "$RUNTIME/serotypefinder_db"
 git clone -q https://bitbucket.org/genomicepidemiology/serotypefinder_db.git "$RUNTIME/serotypefinder_db"
 git -C "$RUNTIME/serotypefinder_db" checkout -q "$DB_COMMIT"
 (cd "$RUNTIME/serotypefinder_db" && python INSTALL.py "$RUNTIME/stf/bin/kma_index")
+mkdir -p "$RUNTIME/ss2_kma"
+kma_index -i "$RUNTIME/ss2/seqsero2_db/H_and_O_and_specific_genes.fasta" -o "$RUNTIME/ss2_kma/ref"
 echo "설치 완료. 실행: ./run.sh"

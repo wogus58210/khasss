@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDoub
 from . import core, samples
 from .export import HIT_COLUMNS, workbook
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 SPECIES = [("ecoli", "대장균"), ("salmonella", "살모넬라")]
 HEAD = ["샘플", "파일", "균종", "상태", "혈청형", "O", "H / H1", "H2", "read 수", "확인 사항"]
 SPECIES_COL, STATUS_COL = 2, 3
@@ -41,9 +41,9 @@ class Worker(QThread):
     finished_row = Signal(int, dict)
     failed = Signal(str)
 
-    def __init__(self, tasks, min_depth):
+    def __init__(self, tasks, min_depths):
         super().__init__()
-        self.tasks, self.min_depth, self.cancel = tasks, min_depth, threading.Event()
+        self.tasks, self.min_depths, self.cancel = tasks, min_depths, threading.Event()
 
     def run(self):
         folder = None
@@ -52,7 +52,7 @@ class Worker(QThread):
             for row, name, files, species in self.tasks:
                 self.started_row.emit(row)
                 self.finished_row.emit(row, core.analyze(
-                    name, files, species, folder / str(row), self.min_depth, self.cancel, keep=False))
+                    name, files, species, folder / str(row), self.min_depths[species], self.cancel, keep=False))
         except core.Cancelled:
             pass
         except Exception as e:
@@ -86,11 +86,13 @@ class Window(QMainWindow):
         self.all_species.activated.connect(self.set_all_species)
         self.remove = button("선택 삭제", self.remove_selected)
         self.clear = button("모두 삭제", self.clear_all)
-        self.depth = QDoubleSpinBox()
-        self.depth.setRange(0, 1e6)
-        self.depth.setDecimals(0)
-        self.depth.setValue(20)
-        self.depth.setSuffix("x")
+        self.depth = {}
+        for key, _ in SPECIES:
+            spin = self.depth[key] = QDoubleSpinBox()
+            spin.setRange(0, 1e6)
+            spin.setDecimals(0)
+            spin.setValue(20)
+            spin.setSuffix("x")
         self.start = button("분석 시작", self.run_analysis, True)
         self.stop = button("중지", self.stop_analysis)
         self.save = button("Excel 저장", self.save_excel)
@@ -99,8 +101,11 @@ class Window(QMainWindow):
         for w in (self.add_files, self.add_folder, self.remove, self.clear, self.all_species):
             top.addWidget(w)
         top.addStretch()
-        top.addWidget(QLabel("최소 depth (대장균)"))
-        for w in (self.depth, self.start, self.stop, self.save):
+        top.addWidget(QLabel("최소 depth"))
+        for key, text in SPECIES:
+            top.addWidget(QLabel(text))
+            top.addWidget(self.depth[key])
+        for w in (self.start, self.stop, self.save):
             top.addWidget(w)
 
         self.table = QTableWidget(0, len(HEAD))
@@ -209,7 +214,7 @@ class Window(QMainWindow):
         for row, it in enumerate(self.items):
             it["result"] = None
             self.show_result(row)
-        self.used_depth = self.depth.value()
+        self.used_depth = {k: w.value() for k, w in self.depth.items()}
         self.bar.setRange(0, len(tasks))
         self.bar.setValue(0)
         self.bar.show()
@@ -273,9 +278,10 @@ class Window(QMainWindow):
         if r["notes"]:
             lines += ["", "확인 사항: " + r["notes"]]
         if r["hits"]:
-            lines += ["", "\t".join(t for _, t in HIT_COLUMNS)]
-            lines += ["\t".join(str(h[k]) for k, _ in HIT_COLUMNS) for h in r["hits"]]
-            self.detail.setTabStopDistance(self.detail.fontMetrics().horizontalAdvance("0") * 28)
+            cols = HIT_COLUMNS[1:] + HIT_COLUMNS[:1]  # 이름이 긴 Reference는 맨 뒤에
+            lines += ["", "\t".join(t for _, t in cols)]
+            lines += ["\t".join(str(h[k]) for k, _ in cols) for h in r["hits"]]
+            self.detail.setTabStopDistance(self.detail.fontMetrics().horizontalAdvance("0") * 16)
         if r["tool_note"]:
             lines += ["", "도구 메시지:", r["tool_note"]]
         self.detail.setPlainText("\n".join(lines))
@@ -295,7 +301,7 @@ class Window(QMainWindow):
 
     def refresh(self):
         busy, some = self.worker is not None, bool(self.items)
-        for w in (self.add_files, self.add_folder, self.depth):
+        for w in (self.add_files, self.add_folder, *self.depth.values()):
             w.setEnabled(not busy)
         for w in (self.start, self.remove, self.clear, self.all_species):
             w.setEnabled(some and not busy)

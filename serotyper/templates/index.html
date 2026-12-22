@@ -35,7 +35,8 @@ details{margin-top:10px}summary{cursor:pointer}.err{color:#8a1f16;margin:12px 0 
 <div><label for="files">FASTQ 파일 (여러 개 가능)</label><input id="files" name="files" type="file" multiple required accept=".fastq,.fq,.gz"></div>
 <div><label for="species">균종</label><select id="species" name="species">
 <option value="ecoli">대장균</option><option value="salmonella">살모넬라</option><option value="both">둘 다 실행</option></select></div>
-<div><label for="min_depth">최소 depth (대장균)</label><input id="min_depth" name="min_depth" type="number" min="0" step="any" value="20" required></div>
+<div><label for="d1">최소 depth 대장균</label><input id="d1" name="min_depth_ecoli" type="number" min="0" step="any" value="20" required></div>
+<div><label for="d2">최소 depth 살모넬라</label><input id="d2" name="min_depth_salmonella" type="number" min="0" step="any" value="20" required></div>
 <button id="go">분석 시작</button></div>
 <p class="err" id="err" role="alert" hidden></p></form>
 <section class="panel" id="panel" hidden>
