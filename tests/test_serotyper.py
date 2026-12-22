@@ -131,3 +131,9 @@ def test_web(tmp_path, monkeypatch, ec):
     ws = load_workbook(io.BytesIO(c.get(url + "/excel").data))["결과"]
     assert ws["A2"].value == "=바코드01" and ws["A2"].data_type == "s"
     assert ws["D2"].value == "O157:H7"
+
+
+def test_failed_kma_is_an_error(tmp_path):
+    (tmp_path / "x.res").touch()
+    with pytest.raises(RuntimeError):
+        core.read_depths(tmp_path / "x.res")

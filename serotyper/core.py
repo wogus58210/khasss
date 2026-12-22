@@ -169,6 +169,8 @@ def read_depths(res_file):
     """KMA .res 파일에서 {ref 이름: depth}를 읽는다."""
     with open(res_file) as fh:
         header = fh.readline().lstrip("#").strip().split("\t")
+        if "Depth" not in header:  # KMA가 중간에 실패하면 빈 파일이 남는다. '검출 안 됨'으로 오해하면 안 된다.
+            raise RuntimeError("KMA가 결과를 만들지 못했습니다.")
         col = header.index("Depth")
         rows = (line.rstrip("\n").split("\t") for line in fh if line.strip())
         return {r[0].strip(): float(r[col]) for r in rows}

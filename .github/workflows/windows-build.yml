@@ -27,6 +27,9 @@ jobs:
           D=/c/st/runtime/usr/bin; mkdir -p $D
           cp kma.exe kma_index.exe /usr/bin/{sh,mkdir,ln,cp,rm,cat}.exe $D/
           for f in $D/*.exe; do ldd $f; done | awk '$3 ~ "^/usr/bin"{print $3}' | sort -u | xargs -I{} cp {} $D/
+          # KMA가 쓰는 /tmp를 윈도우 사용자 임시 폴더로 연결
+          mkdir -p /c/st/runtime/etc
+          printf 'none /tmp usertemp binary,posix=0,noacl 0 0\n' > /c/st/runtime/etc/fstab
       - name: 도구와 라이브러리 준비
         shell: pwsh
         run: |
