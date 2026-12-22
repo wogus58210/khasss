@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>혈청형 분석</title>
+<style>
+:root{--ink:#17252b;--mute:#5a6b72;--line:#d5dee1;--bg:#f3f6f7;--accent:#0b6b74}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+main{max-width:1180px;margin:auto;padding:32px 20px}
+h1{font-size:26px;margin:0 0 4px}.sub{color:var(--mute);margin:0 0 24px}
+form,.panel{background:#fff;border:1px solid var(--line);border-radius:8px;padding:20px;margin-bottom:20px}
+.row{display:flex;flex-wrap:wrap;gap:24px;align-items:end}
+label{display:block;font-weight:600;margin-bottom:6px}
+select,input{font:inherit;padding:8px;border:1px solid #9babb1;border-radius:6px;max-width:100%;background:#fff}
+input[type=number]{width:110px}
+button,.btn{font:inherit;font-weight:600;padding:9px 20px;border:0;border-radius:6px;background:var(--accent);color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid #e2a21b;outline-offset:2px}
+.head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{white-space:nowrap;color:var(--mute)}td.serotype{font-weight:700;white-space:nowrap}
+.tag{padding:2px 9px;border-radius:4px;white-space:nowrap;font-weight:600}
+.판정{background:#dcf0e2;color:#175c30}.재확인{background:#fdeec8;color:#6f4a00}
+.판정불가,.오류{background:#f9dcd9;color:#8a1f16}
+details{margin-top:10px}summary{cursor:pointer}.err{color:#8a1f16;margin:12px 0 0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body><main>
+<h1>대장균 · 살모넬라 혈청형 분석</h1>
+<p class="sub">Nanopore amplicon FASTQ를 SerotypeFinder와 SeqSero2로 분석합니다. 파일은 이 PC에서만 처리됩니다.</p>
+<form id="form"><div class="row">
+<div><label for="files">FASTQ 파일 (여러 개 가능)</label><input id="files" name="files" type="file" multiple required accept=".fastq,.fq,.gz"></div>
+<div><label for="species">균종</label><select id="species" name="species">
+<option value="ecoli">대장균</option><option value="salmonella">살모넬라</option><option value="both">둘 다 실행</option></select></div>
+<div><label for="min_depth">최소 depth (대장균)</label><input id="min_depth" name="min_depth" type="number" min="0" step="any" value="20" required></div>
+<button id="go">분석 시작</button></div>
+<p class="err" id="err" role="alert" hidden></p></form>
+<section class="panel" id="panel" hidden>
+<div class="head"><strong id="progress" role="status"></strong><a class="btn" id="xlsx" hidden>Excel 받기</a></div>
+<div class="scroll"><table><thead><tr>{% for _, t in columns %}<th>{{ t }}</th>{% endfor %}</tr></thead><tbody id="rows"></tbody></table></div>
+<div id="details"></div></section>
+</main>
+<script>
+const COLS={{ columns|tojson }}, HITS={{ hit_columns|tojson }}, $=id=>document.getElementById(id);
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
+function fail(msg){$('err').textContent=msg;$('err').hidden=false;$('go').disabled=false}
+function render(job,id){
+  $('panel').hidden=false;
+  $('progress').textContent=job.done?`분석 완료 (${job.total}건)`:`분석 중 ${job.rows.length}/${job.total} ${job.current}`;
+  $('rows').replaceChildren(...job.rows.map(r=>{const tr=el('tr');
+    for(const [k] of COLS){const td=el('td',k==='status'?undefined:r[k],k);if(k==='status')td.append(el('span',r[k],'tag '+r[k]));tr.append(td)}return tr}));
+  if(!job.done)return;
+  $('xlsx').href=`jobs/${id}/excel`;$('xlsx').hidden=false;$('go').disabled=false;
+  $('details').replaceChildren(...job.rows.filter(r=>r.hits.length||r.tool_note).map(r=>{
+    const d=el('details');d.append(el('summary',`${r.sample} · ${r.species} 상세`));
+    if(r.tool_note)d.append(el('p',r.tool_note));
+    if(r.hits.length){const w=el('div',undefined,'scroll'),t=el('table'),h=el('tr');HITS.forEach(c=>h.append(el('th',c[1])));t.append(h);
+      r.hits.forEach(x=>{const tr=el('tr');HITS.forEach(c=>tr.append(el('td',x[c[0]])));t.append(tr)});w.append(t);d.append(w)}
+    return d}));
+}
+async function poll(id){
+  try{const r=await fetch('jobs/'+id);if(!r.ok)throw 0;const job=await r.json();render(job,id);if(!job.done)setTimeout(poll,1000,id)}
+  catch{fail('프로그램과 연결이 끊겼습니다. 실행 창을 확인하세요.')}
+}
+$('form').onsubmit=async e=>{
+  e.preventDefault();$('err').hidden=true;$('go').disabled=true;$('xlsx').hidden=true;$('rows').replaceChildren();$('details').replaceChildren();
+  $('panel').hidden=false;$('progress').textContent='파일 올리는 중';
+  try{const r=await fetch('jobs',{method:'POST',body:new FormData($('form'))}),j=await r.json();
+    if(!r.ok){$('panel').hidden=true;return fail(j.error)}poll(j.id)}
+  catch{$('panel').hidden=true;fail('업로드에 실패했습니다.')}
+};
+</script></body></html>
