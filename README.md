@@ -9,9 +9,19 @@ Nanopore amplicon FASTQ를 브라우저에서 올리면 혈청형을 표로 보�
 
 두 도구는 수정 없이 실행합니다. 이 프로그램은 압축 해제, 일괄 실행, depth 기준, 재확인 표시, 결과 정리를 맡습니다.
 
-## 실행
+## 윈도우 프로그램 (권장)
 
-**Windows:** [Docker Desktop](https://www.docker.com/products/docker-desktop/)을 켜고 `start_windows.bat`을 더블클릭합니다. 첫 실행은 도구를 설치하느라 오래 걸립니다.
+설치, 인터넷, WSL, Docker가 필요 없습니다.
+
+1. GitHub에 로그인하고 Actions → `windows-build` → 최근 성공한 실행 → Artifacts에서 `Serotyper-windows`를 받습니다.
+2. 압축을 모두 풀고 `Serotyper.exe`를 실행합니다.
+3. FASTQ 파일이나 폴더를 끌어다 놓고 균종을 고른 뒤 **분석 시작**을 누릅니다.
+
+`barcode01` 같은 폴더 안에 나뉜 FASTQ는 한 샘플로 합칩니다. 자세한 내용은 [읽어보세요.txt](windows/읽어보세요.txt)에 있습니다.
+
+KMA는 윈도우용 배포판이 없어 GitHub Actions에서 원본 소스를 MSYS2로 빌드합니다. 빌드할 때마다 가상 read로 exe의 결과를 확인합니다.
+
+## 웹 버전
 
 **Linux / WSL:** micromamba(또는 mamba, conda)가 필요합니다.
 
@@ -19,6 +29,8 @@ Nanopore amplicon FASTQ를 브라우저에서 올리면 혈청형을 표로 보�
 ./install.sh   # 처음 한 번, 약 3 GB
 ./run.sh       # http://localhost:8000
 ```
+
+**Docker:** `docker build -t serotyper .` 후 `docker run --rm -it -p 127.0.0.1:8000:8000 serotyper`. 윈도우에서는 `start_windows.bat`을 씁니다.
 
 로그인 기능이 없으므로 외부에 공개된 서버에서는 실행하지 마세요.
 
@@ -38,7 +50,7 @@ Nanopore amplicon FASTQ를 브라우저에서 올리면 혈청형을 표로 보�
 - 패널이 증폭하지 않는 유전자의 type은 검출되지 않습니다.
 - 연구용입니다. 진단이나 보고에 쓰기 전에 실제 시료로 검증하세요.
 
-실행 로그와 원본 결과는 `work/`에 쌓이므로 필요 없으면 지우세요.
+웹 버전의 실행 로그와 원본 결과는 `work/`에 쌓이므로 필요 없으면 지우세요.
 
 ## 테스트
 
