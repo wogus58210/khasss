@@ -38,6 +38,11 @@ ok = tool(root / "stf/bin/serotypefinder", "-i", work / "ec.fastq", "-o", work /
 if ok:
     rows = (work / "ec/results_tab.tsv").read_text().splitlines()[1:]
     ok = report("SerotypeFinder", ":".join(sorted({r.split("\t")[2] for r in rows}, reverse=True)), "O157:H7")
+if not ok:
+    p = subprocess.run(["kma", "-t_db", (db / "O_type").as_posix(), "-i", (work / "ec.fastq").as_posix(),
+                        "-o", (work / "direct").as_posix()], capture_output=True, text=True, errors="replace")
+    files = {f.name: f.stat().st_size for d in (db, work, work / "ec") for f in d.iterdir()}
+    print("::warning::kma rc=%s %s %s" % (p.returncode, (p.stdout + p.stderr)[-1500:].replace("\n", "%0A"), files))
 
 sal = refs(root / "ss2/seqsero2_db/H_and_O_and_specific_genes.fasta")
 fq = reads(pick(sal, "O-4_wzx", "fliC_i_", "fljB_1,2_", "oafA-O-4_full"), 60).decode().split("\n")
