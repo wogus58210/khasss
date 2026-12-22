@@ -22,12 +22,15 @@ class Popen(_Popen):
 
 
 def main():
-    # 파이썬 3.12에서 없어진 distutils 가운데 두 도구가 쓰는 함수 하나만 채운다.
+    # 파이썬 3.12에서 없어진 distutils 가운데 두 도구가 쓰는 이름만 채운다.
+    # LooseVersion은 이 프로그램이 쓰지 않는 allele 모드에서만 호출된다.
     spawn = types.ModuleType("distutils.spawn")
     spawn.find_executable = shutil.which
+    version = types.ModuleType("distutils.version")
+    version.LooseVersion = None
     pkg = types.ModuleType("distutils")
-    pkg.spawn, pkg.__path__ = spawn, []
-    sys.modules.update({"distutils": pkg, "distutils.spawn": spawn})
+    pkg.spawn, pkg.version, pkg.__path__ = spawn, version, []
+    sys.modules.update({"distutils": pkg, "distutils.spawn": spawn, "distutils.version": version})
     subprocess.Popen = Popen
     sys.argv = sys.argv[1:]
     sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[0])))
