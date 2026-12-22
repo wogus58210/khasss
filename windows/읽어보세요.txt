@@ -1,0 +1,38 @@
+대장균 · 살모넬라 혈청형 분석 프로그램 (Nanopore amplicon FASTQ)
+
+실행
+  1. 압축을 모두 풉니다. 압축 파일 안에서 바로 실행하면 안 됩니다.
+  2. Serotyper.exe 를 더블클릭합니다. (SerotyperTools.exe 는 분석할 때 자동으로 쓰입니다)
+  설치, 인터넷, WSL, Docker 는 필요 없습니다.
+
+사용
+  1. FASTQ 파일(.fastq .fq .gz)이나 폴더를 창에 끌어다 놓습니다.
+     barcode01 같은 폴더 안에 나뉜 파일은 한 샘플로 합칩니다.
+     fastq_fail, unclassified, mixed 폴더는 넣지 않습니다.
+  2. 샘플마다 균종을 고르고 [분석 시작]을 누릅니다.
+  3. 행을 누르면 아래에 상세 결과가 나옵니다. [Excel 저장]으로 저장합니다.
+
+상태
+  판정     필요한 항원이 하나씩 검출됨
+  재확인   항원 일부가 없거나, 여러 type이 나오거나, 이름이 하나로 정해지지 않음
+  판정불가 항원이 검출되지 않음 (대장균은 depth 부족 포함)
+  오류     파일 손상 또는 도구 실행 실패. 상세 칸의 도구 메시지를 확인
+
+알아둘 점
+  - 최소 depth 는 대장균에만 적용됩니다. 기본값은 임의의 시작값이니 음성 대조군과
+    혈청형을 아는 균주로 정하세요.
+  - 살모넬라 amplicon 에는 보통 invA 가 없어 균종 확인은 따로 해야 합니다.
+  - 살모넬라 H2 가 없으면 단상균인지 fljB 증폭 실패인지 구분할 수 없습니다.
+  - 연구용입니다. 진단이나 보고에 쓰기 전에 실제 시료로 검증하세요.
+
+폴더
+  분석 도구와 DB 는 처음 실행할 때 C:\ProgramData\Serotyper 로 복사됩니다.
+  중간 파일은 분석이 끝나면 지워집니다. 프로그램을 지우려면 두 폴더를 삭제하세요.
+
+사용한 도구와 라이선스
+  SerotypeFinder 2.0.2, DB 1.1.0 (Apache-2.0)  https://bitbucket.org/genomicepidemiology/serotypefinder
+  KMA (Apache-2.0)                            https://bitbucket.org/genomicepidemiology/kma
+  SeqSero2 1.3.2 (GPL-2.0 이상)                https://github.com/denglab/SeqSero2
+  MSYS2 실행 파일 (GPL/LGPL)                   https://packages.msys2.org
+  Qt / PySide6 (LGPL-3.0)                     https://www.qt.io
+  원본 도구는 수정하지 않았습니다. 이 프로그램의 소스와 빌드 방법: https://github.com/wogus58210/khasss

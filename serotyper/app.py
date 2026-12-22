@@ -2,24 +2,17 @@
 import argparse
 import io
 import os
-import re
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, render_template, request, send_file
-from openpyxl import Workbook
-from openpyxl.styles import Font
 
-from . import core
+from . import core, samples
+from .export import COLUMNS, HIT_COLUMNS, workbook
 
 WORK = Path(os.environ.get("SEROTYPER_WORK", core.ROOT / "work"))
-COLUMNS = [("sample", "샘플"), ("species", "균종"), ("status", "상태"), ("serotype", "혈청형"),
-           ("O", "O"), ("H1", "H / H1"), ("H2", "H2"), ("reads", "read 수"),
-           ("notes", "확인 사항"), ("tool", "분석 도구"), ("tool_note", "도구 원문 Note")]
-HIT_COLUMNS = [("ref", "Reference"), ("gene", "유전자"), ("serotype", "혈청형"),
-               ("identity", "Identity %"), ("coverage", "Coverage %"), ("depth", "Depth")]
 
 app = Flask(__name__)
 jobs = {}
@@ -28,8 +21,7 @@ pool = ThreadPoolExecutor(max_workers=1)
 
 
 def sample_name(filename):
-    name = filename.replace("\\", "/").rsplit("/", 1)[-1]
-    return re.sub(r"\.(fastq|fq)(\.gz)?$", "", name, flags=re.I) or "sample"
+    return samples.stem(filename.replace("\\", "/").rsplit("/", 1)[-1])
 
 
 def process(job_id, tasks, min_depth):
@@ -65,7 +57,7 @@ def create_job():
         return jsonify(error="균종을 선택하세요."), 400
     if not 0 <= min_depth < float("inf"):
         return jsonify(error="최소 depth는 0 이상의 숫자여야 합니다."), 400
-    bad = [f.filename for f in files if not re.search(r"\.(fastq|fq)(\.gz)?$", f.filename, re.I)]
+    bad = [f.filename for f in files if not samples.is_fastq(f.filename)]
     if bad:
         return jsonify(error="FASTQ 파일이 아닙니다: " + ", ".join(bad)), 400
 
@@ -98,29 +90,8 @@ def job_status(job_id):
 @app.get("/jobs/<job_id>/excel")
 def excel(job_id):
     job = get_job(job_id)
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "결과"
-    detail = wb.create_sheet("대장균 상세")
-
-    def add(sheet, values):
-        for col, v in enumerate(values, 1):
-            cell = sheet.cell(sheet.max_row + (col == 1), col, v)
-            if isinstance(v, str):
-                cell.data_type = "s"  # '='로 시작하는 이름이 수식이 되지 않게 한다.
-
-    for sheet, head in ((ws, [t for _, t in COLUMNS]), (detail, ["샘플"] + [t for _, t in HIT_COLUMNS])):
-        for col, title in enumerate(head, 1):
-            sheet.cell(1, col, title).font = Font(bold=True)
-            sheet.column_dimensions[sheet.cell(1, col).column_letter].width = 20
-        sheet.freeze_panes = "A2"
-    for row in job["rows"]:
-        add(ws, [row[k] for k, _ in COLUMNS])
-        for h in row["hits"]:
-            add(detail, [row["sample"]] + [h[k] for k, _ in HIT_COLUMNS])
-    add(ws, [f"최소 depth(대장균): {job['min_depth']:g}x"])
     buf = io.BytesIO()
-    wb.save(buf)
+    workbook(job["rows"], job["min_depth"]).save(buf)
     buf.seek(0)
     return send_file(buf, as_attachment=True, download_name="serotype_results.xlsx")
 

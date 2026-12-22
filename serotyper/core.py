@@ -9,13 +9,21 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
+import time
+import zlib
 from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUNTIME = Path(os.environ.get("SEROTYPER_RUNTIME", ROOT / "runtime"))
+IS_WIN = sys.platform == "win32"
+FROZEN = getattr(sys, "frozen", False)
+RUNTIME = Path(os.environ.get("SEROTYPER_RUNTIME") or
+               (Path(sys.executable).parent if FROZEN else ROOT) / "runtime")
 TIMEOUT = 3600
+TOOLS_VERSION = "1"  # 도구나 DB를 바꾸면 올린다 (윈도우에서 다시 복사)
 
 OK, REVIEW, FAIL, ERROR = "판정", "재확인", "판정불가", "오류"
 
@@ -24,39 +32,135 @@ class InputError(ValueError):
     pass
 
 
-def prepare_fastq(src, dst):
-    """압축을 풀어 dst에 저장하고 read 수를 돌려준다.
+class Cancelled(Exception):
+    pass
 
-    SeqSero2의 Nanopore 모드는 .gz를 읽지 못하므로 항상 압축을 푼다.
+
+_safe = None
+
+
+def safe_root():
+    """도구는 경로에 공백이나 한글이 있으면 실패한다.
+
+    윈도우에서는 도구 스크립트와 DB를 C:\\ProgramData 아래로 한 번 복사해 쓴다.
+    실행 파일(kma, sh)은 원래 폴더에 둔다.
     """
-    with open(src, "rb") as fh:
+    global _safe
+    if not IS_WIN:
+        return RUNTIME
+    if _safe:
+        return _safe
+    for base in (os.environ.get("PROGRAMDATA", r"C:\ProgramData"), r"C:\Users\Public"):
+        dest = Path(base) / "Serotyper" / f"tools-{TOOLS_VERSION}"
+        try:
+            if not (dest / "ready").exists():
+                for name in ("ss2", "stf", "serotypefinder_db"):
+                    shutil.copytree(RUNTIME / name, dest / name, dirs_exist_ok=True)
+                (dest / "ready").touch()
+            _safe = dest
+            return dest
+        except PermissionError:
+            continue
+    raise RuntimeError("도구를 준비할 폴더에 쓸 수 없습니다 (C:\\ProgramData, C:\\Users\\Public).")
+
+
+def work_root():
+    """분석 중간 파일을 둘 폴더 (윈도우 프로그램용)."""
+    return safe_root().parent / "work" if IS_WIN else ROOT / "work"
+
+
+def _open(path):
+    with open(path, "rb") as fh:
         gz = fh.read(2) == b"\x1f\x8b"
-    lines = 0
-    try:
-        with (gzip.open if gz else open)(src, "rb") as fi, open(dst, "wb") as fo:
-            for line in fi:
-                if lines == 0 and not line.startswith(b"@"):
-                    raise InputError("FASTQ 형식이 아닙니다.")
-                fo.write(line)
-                lines += 1
-    except (EOFError, gzip.BadGzipFile) as e:
-        raise InputError("압축 파일이 손상되었거나 업로드가 덜 되었습니다.") from e
-    if lines == 0:
+    return (gzip.open if gz else open)(path, "rb")
+
+
+def prepare_reads(srcs, dst, fasta=False, cancel=None):
+    """FASTQ(.gz) 여러 개를 압축을 풀어 dst 하나로 합치고 read 수를 돌려준다.
+
+    SeqSero2의 Nanopore 모드는 .gz를 읽지 못하고 FASTQ에는 seqtk가 필요해,
+    fasta=True로 직접 바꿔서 넘긴다.
+    """
+    total = 0
+    with open(dst, "wb") as fo:
+        for src in srcs:
+            name = f" ({Path(src).name})" if len(srcs) > 1 else ""
+            n = 0
+            try:
+                with _open(src) as fi:
+                    for line in fi:
+                        line = line.rstrip(b"\r\n")
+                        k = n % 4
+                        if k == 0 and not line.startswith(b"@"):
+                            raise InputError(f"FASTQ 형식이 아닙니다.{name}")
+                        if not fasta:
+                            fo.write(line + b"\n")
+                        elif k == 0:
+                            fo.write(b">" + line[1:] + b"\n")
+                        elif k == 1:
+                            fo.write(line + b"\n")
+                        n += 1
+                        if n % 40000 == 0 and cancel and cancel.is_set():
+                            raise Cancelled
+            except (EOFError, zlib.error, gzip.BadGzipFile) as e:
+                raise InputError(f"압축 파일이 손상되었거나 복사가 덜 되었습니다.{name}") from e
+            if n % 4:
+                raise InputError(f"FASTQ가 중간에 잘렸습니다.{name}")
+            total += n // 4
+    if not total:
         raise InputError("read가 없는 빈 파일입니다.")
-    if lines % 4:
-        raise InputError("FASTQ가 중간에 잘렸습니다.")
-    return lines // 4
+    return total
 
 
-def _run(cmd, env_dir, log):
-    env = dict(os.environ, PATH=f"{env_dir / 'bin'}{os.pathsep}{os.environ['PATH']}")
+def _command(env_dir, script):
+    if not IS_WIN:
+        return [env_dir / "bin/python", env_dir / "bin" / script]
+    path = safe_root() / env_dir.name / "bin" / script
+    if FROZEN:
+        return [Path(sys.executable).parent / "SerotyperTools.exe", path]
+    return [sys.executable, ROOT / "windows/toolrun.py", path]
+
+
+def _run(env_name, script, args, log, cancel=None):
+    env_dir = RUNTIME / env_name
+    bin_dir = RUNTIME / "usr/bin" if IS_WIN else env_dir / "bin"
+    env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     env.pop("PYTHONPATH", None)
-    with open(log, "w") as fh:
-        p = subprocess.run([str(c) for c in cmd], env=env, cwd=Path(log).parent,
-                           stdout=fh, stderr=subprocess.STDOUT, timeout=TIMEOUT)
+    kw = {}
+    if IS_WIN:
+        env.update(SEROTYPER_SH=str(bin_dir / "sh.exe"), PYTHONUTF8="1", LC_ALL="C.UTF-8")
+        kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+    else:
+        kw["start_new_session"] = True
+    cmd = [str(c) for c in (*_command(env_dir, script), *args)]
+    with open(log, "w", encoding="utf-8") as fh:
+        p = subprocess.Popen(cmd, env=env, cwd=Path(log).parent, stdin=subprocess.DEVNULL,
+                             stdout=fh, stderr=subprocess.STDOUT, **kw)
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            try:
+                p.wait(0.3)
+                break
+            except subprocess.TimeoutExpired:
+                cancelled = cancel and cancel.is_set()
+                if cancelled or time.monotonic() > deadline:
+                    _kill_tree(p)
+                    if cancelled:
+                        raise Cancelled from None
+                    raise RuntimeError("분석 시간이 초과되었습니다.") from None
     if p.returncode:
-        tail = Path(log).read_text(errors="replace").strip().splitlines()[-1:]
-        raise RuntimeError(f"{Path(cmd[1]).name} 실행 실패: {' '.join(tail)}")
+        tail = Path(log).read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:]
+        raise RuntimeError(f"{script} 실행 실패: {' '.join(tail)}")
+
+
+def _kill_tree(p):
+    """도구가 띄운 kma, sh까지 함께 끝낸다."""
+    if IS_WIN:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        os.killpg(p.pid, signal.SIGKILL)
+    p.wait()
 
 
 # ---------- 대장균 ----------
@@ -102,11 +206,10 @@ def summarize_ecoli(results, depths, min_depth):
             "notes": "; ".join(flags), "hits": hits}
 
 
-def run_ecoli(fastq, outdir, min_depth):
+def run_ecoli(reads, outdir, min_depth, cancel=None):
     outdir.mkdir(parents=True)
-    env = RUNTIME / "stf"
-    _run([env / "bin/python", env / "bin/serotypefinder", "-i", fastq, "-o", outdir,
-          "-p", RUNTIME / "serotypefinder_db", "-x"], env, outdir / "run.log")
+    _run("stf", "serotypefinder", ["-i", reads, "-o", outdir, "-p", safe_root() / "serotypefinder_db", "-x"],
+         outdir / "run.log", cancel)
     data = json.loads((outdir / "data.json").read_text())
     depths = {}
     for db in ("O_type", "H_type"):
@@ -157,34 +260,43 @@ def summarize_salmonella(row):
             "O": o, "H1": h1, "H2": h2, "notes": "; ".join(flags), "tool_note": note, "hits": []}
 
 
-def run_salmonella(fastq, outdir, min_depth):
+def run_salmonella(reads, outdir, min_depth, cancel=None):
     outdir.mkdir(parents=True)
-    env = RUNTIME / "ss2"
-    _run([env / "bin/python", env / "bin/SeqSero2_package.py", "-m", "k", "-t", "5",
-          "-i", fastq, "-d", outdir / "result"], env, outdir / "run.log")
-    with open(outdir / "result/SeqSero_result.tsv", newline="") as fh:
+    _run("ss2", "SeqSero2_package.py", ["-m", "k", "-t", "5", "-i", reads, "-d", outdir / "result"],
+         outdir / "run.log", cancel)
+    with open(outdir / "result/SeqSero_result.tsv", newline="", encoding="utf-8") as fh:
         return summarize_salmonella(next(csv.DictReader(fh, delimiter="\t")))
 
 
 RUNNERS = {"ecoli": ("대장균", run_ecoli), "salmonella": ("살모넬라", run_salmonella)}
 
 
-def analyze(sample, src, species, workdir, min_depth):
-    """샘플 하나를 분석한다. 실패해도 예외 대신 '오류' 행을 돌려준다."""
+def analyze(sample, srcs, species, workdir, min_depth, cancel=None, keep=True):
+    """샘플 하나를 분석한다. 실패하면 '오류' 행을 돌려주고, 중지하면 Cancelled를 낸다.
+
+    srcs는 FASTQ 경로 하나 또는 목록(한 샘플로 합침). keep=False면 중간 파일을 지운다.
+    """
+    srcs = list(srcs) if isinstance(srcs, (list, tuple)) else [srcs]
     label, runner = RUNNERS[species]
     workdir = Path(workdir).resolve() / species
     base = {"sample": sample, "species": label, "tool": "", "reads": 0, "status": ERROR,
             "serotype": "-", "O": "", "H1": "", "H2": "", "notes": "", "tool_note": "", "hits": []}
-    fastq = workdir / "reads.fastq"
+    fasta = species == "salmonella"
+    reads = workdir / ("reads.fasta" if fasta else "reads.fastq")
     try:
         shutil.rmtree(workdir, ignore_errors=True)
         workdir.mkdir(parents=True)
-        base["reads"] = prepare_fastq(src, fastq)
-        base.update(runner(fastq, workdir / "out", min_depth))
-    except subprocess.TimeoutExpired:
-        base["notes"] = "분석 시간이 초과되었습니다."
+        base["reads"] = prepare_reads(srcs, reads, fasta, cancel)
+        base.update(runner(reads, workdir / "out", min_depth, cancel))
+    except Cancelled:
+        raise
     except Exception as e:
-        base["notes"] = str(e)
+        base["notes"] = str(e) or type(e).__name__
+        log = workdir / "out/run.log"
+        if log.exists():
+            base["tool_note"] = log.read_text(encoding="utf-8", errors="replace")[-3000:]
     finally:
-        fastq.unlink(missing_ok=True)
+        reads.unlink(missing_ok=True)
+        if not keep:
+            shutil.rmtree(workdir, ignore_errors=True)
     return base

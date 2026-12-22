@@ -1,0 +1,35 @@
+"""결과 표의 열 정의와 Excel 저장."""
+from openpyxl import Workbook
+from openpyxl.styles import Font
+
+COLUMNS = [("sample", "샘플"), ("species", "균종"), ("status", "상태"), ("serotype", "혈청형"),
+           ("O", "O"), ("H1", "H / H1"), ("H2", "H2"), ("reads", "read 수"),
+           ("notes", "확인 사항"), ("tool", "분석 도구"), ("tool_note", "도구 원문 Note")]
+HIT_COLUMNS = [("ref", "Reference"), ("gene", "유전자"), ("serotype", "혈청형"),
+               ("identity", "Identity %"), ("coverage", "Coverage %"), ("depth", "Depth")]
+
+
+def workbook(rows, min_depth):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "결과"
+    detail = wb.create_sheet("대장균 상세")
+
+    def add(sheet, values):
+        n = sheet.max_row + 1
+        for col, v in enumerate(values, 1):
+            cell = sheet.cell(n, col, v)
+            if isinstance(v, str):
+                cell.data_type = "s"  # '='로 시작하는 이름이 수식이 되지 않게 한다.
+
+    for sheet, head in ((ws, [t for _, t in COLUMNS]), (detail, ["샘플"] + [t for _, t in HIT_COLUMNS])):
+        for col, title in enumerate(head, 1):
+            sheet.cell(1, col, title).font = Font(bold=True)
+            sheet.column_dimensions[sheet.cell(1, col).column_letter].width = 20
+        sheet.freeze_panes = "A2"
+    for row in rows:
+        add(ws, [row[k] for k, _ in COLUMNS])
+        for h in row["hits"]:
+            add(detail, [row["sample"]] + [h[k] for k, _ in HIT_COLUMNS])
+    add(ws, [f"최소 depth(대장균): {min_depth:g}x"])
+    return wb

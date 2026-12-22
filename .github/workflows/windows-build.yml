@@ -1,0 +1,77 @@
+name: windows-build
+on:
+  push:
+    branches: ["claude/**", main]
+    paths: ["serotyper/**", "windows/**", "tests/**", ".github/workflows/windows-build.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - uses: msys2/setup-msys2@v2
+        with: {msystem: MSYS, install: gcc make git zlib-devel}
+      - name: KMA 빌드
+        shell: msys2 {0}
+        run: |
+          git clone -q https://bitbucket.org/genomicepidemiology/kma.git /c/st/kma-src
+          cd /c/st/kma-src && git checkout -q be43d18a3e96e48217f105f9f6321e7f6a6246a2
+          make CFLAGS="-O3 -D_GNU_SOURCE -std=gnu99" kma kma_index > build.log 2>&1 || { echo "::error::$(grep -m8 -E 'error|undefined' build.log | tr '\n' '|')"; exit 1; }
+          D=/c/st/runtime/usr/bin; mkdir -p $D
+          cp kma.exe kma_index.exe /usr/bin/{sh,mkdir,ln,cp,rm,cat}.exe $D/
+          for f in $D/*.exe; do ldd $f; done | awk '$3 ~ "^/usr/bin"{print $3}' | sort -u | xargs -I{} cp {} $D/
+      - name: 도구와 라이브러리 준비
+        shell: pwsh
+        run: |
+          pip install -q zstandard biopython==1.86 tabulate pytest flask openpyxl PySide6-Essentials==6.12.1 pyinstaller==6.22.3
+          pip install -q --no-deps cgecore==2.0.1
+          python windows/fetch_tools.py C:\st\runtime
+          git clone -q -c core.autocrlf=false https://bitbucket.org/genomicepidemiology/serotypefinder_db.git C:\st\runtime\serotypefinder_db
+          cd C:\st\runtime\serotypefinder_db; git checkout -q d9be114411a6561e8b5c43db292737c7275195f5
+          foreach ($t in "O_type","H_type") { ..\usr\bin\kma_index.exe -i "$t.fsa" -o $t }
+          Remove-Item -Recurse -Force .git
+      - name: 테스트
+        shell: pwsh
+        run: |
+          $env:SEROTYPER_RUNTIME = "C:\st\runtime"
+          python -m pytest -q tests 2>&1 | Tee-Object C:\st\test.log
+          $code = $LASTEXITCODE
+          echo "::notice::pytest: $(Get-Content C:\st\test.log | Select-Object -Last 1)"
+          if ($code) { echo ("::error::" + ((Get-Content C:\st\test.log | Select-String -Pattern '^E  ' | Select-Object -First 25) -join '%0A')); exit 1 }
+      - name: exe 만들기
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --log-level WARN windows/serotyper.spec
+          Copy-Item -Recurse C:\st\runtime dist\Serotyper\runtime
+          Copy-Item windows\읽어보세요.txt dist\Serotyper\
+      - name: 만든 exe 확인 (한글·공백 폴더, 파이썬·도구가 PATH에 없는 상태)
+        shell: pwsh
+        run: |
+          python windows/make_check_reads.py "C:\st\시료 폴더"
+          Remove-Item -Recurse -Force C:\ProgramData\Serotyper -ErrorAction SilentlyContinue
+          Copy-Item -Recurse dist\Serotyper "C:\st\혈청형 프로그램"
+          Rename-Item C:\st\runtime runtime-off
+          $py = (Get-Command python).Source
+          $env:PATH = "C:\Windows\System32;C:\Windows"
+          $app = "C:\st\혈청형 프로그램\Serotyper.exe"
+          $p = Start-Process $app -PassThru -Wait -ArgumentList '--check "ecoli=C:\st\시료 폴더\ec.fastq.gz" "salmonella=C:\st\시료 폴더\sal.fq.gz" --out C:\st\out.json'
+          if ($p.ExitCode) { echo "::error::exe rc=$($p.ExitCode)"; exit 1 }
+          & $py -c "import json; r=json.load(open(r'C:\st\out.json',encoding='utf-8')); print('::notice::exe: '+json.dumps([[x['status'],x['serotype'],x['notes'],x['tool_note'][-600:] if x['status']=='오류' else ''] for x in r],ensure_ascii=False)); assert [x['serotype'] for x in r]==['O157:H7','Typhimurium (4:i:1,2)']"
+          if ($LASTEXITCODE) { exit 1 }
+          $g = Start-Process $app -PassThru; Start-Sleep 8; $g.Refresh()
+          if ($g.HasExited) { echo "::error::창이 바로 닫힘 rc=$($g.ExitCode)"; exit 1 }
+          echo "::notice::창 제목: $($g.MainWindowTitle)"; Stop-Process -Id $g.Id
+          $mb = [math]::Round((Get-ChildItem "C:\st\혈청형 프로그램" -Recurse -File | Measure-Object Length -Sum).Sum/1MB)
+          echo "::notice::프로그램 폴더 크기: $mb MB"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Serotyper-windows
+          path: dist/Serotyper
+          retention-days: 90
