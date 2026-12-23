@@ -286,3 +286,25 @@ def test_margin_rule():
     assert core.pick({"H19": 2.2}, 2, "H") == ("H19", [])
     assert core.pick({"O156": 5.0}, 30, "O")[0] == "-"
     assert core.pick({}, 30, "O")[0] == "-"
+
+
+def test_log_tail_keeps_the_meaningful_lines(tmp_path):
+    log = tmp_path / "run.log"
+    log.write_text("serotypefinder:248: DeprecationWarning: Use shutil.which\n"
+                   "Fatal Python error: Cannot recover from MemoryError\n"
+                   "Python runtime state: initialized\n\n"
+                   "Current thread 0x1a4 (most recent call first):\n"
+                   "  <no Python frame>\n", encoding="utf-8")
+    tail = core.log_tail(log)
+    assert "MemoryError" in tail and "DeprecationWarning" not in tail
+    assert core.log_tail(tmp_path / "없는파일") == "로그를 읽지 못했습니다"
+
+
+def test_low_disk_space_is_reported(tmp_path, monkeypatch, ec):
+    import shutil as sh
+    Usage = type("U", (), {"free": 100 * 2 ** 20, "total": 0, "used": 0})
+    monkeypatch.setattr(core.shutil, "disk_usage", lambda p: Usage())
+    r = run(tmp_path, reads(pick(ec, "fliC_"), 10), "ecoli")
+    assert r["status"] == core.ERROR and "디스크 여유 공간이 부족합니다" in r["notes"], r
+    assert "0.1 GB" in r["notes"], r["notes"]
+    assert sh.disk_usage  # 원래 함수는 그대로다

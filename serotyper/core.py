@@ -93,7 +93,9 @@ def prepare_reads(srcs, dst, fasta=False, cancel=None):
     fasta=True로 직접 바꿔서 넘긴다.
     """
     total = 0
-    with open(dst, "wb") as fo:
+    opener = (lambda f: gzip.open(f, "wb", compresslevel=1)) if str(dst).endswith(".gz") else \
+        (lambda f: open(f, "wb"))
+    with opener(dst) as fo:
         for src in srcs:
             name = f" ({Path(src).name})" if len(srcs) > 1 else ""
             n = 0
@@ -124,16 +126,20 @@ def prepare_reads(srcs, dst, fasta=False, cancel=None):
 
 
 def subsample(src, dst, total, limit=None):
-    """FASTA에서 전체에 고르게 limit개만 뽑아 dst에 쓴다. 더 적으면 src를 그대로 쓴다."""
+    """FASTA에서 전체에 고르게 limit개만 뽑아 dst에 쓴다.
+
+    SeqSero2는 .gz를 읽지 못하므로, src가 압축돼 있으면 적더라도 풀어서 dst에 쓴다.
+    """
     limit = limit or MAX_TOOL_READS
-    if total <= limit:
+    packed = str(src).endswith(".gz")
+    if total <= limit and not packed:
         return src, total
-    step = total / limit
+    step = total / max(limit, 1)
     kept = 0
-    with open(src, "rb") as fi, open(dst, "wb") as fo:
+    with _open(src) as fi, open(dst, "wb") as fo:
         for i in range(total):
             head, seq = fi.readline(), fi.readline()
-            if int(i / step) >= kept:
+            if total <= limit or int(i / step) >= kept:
                 fo.write(head + seq)
                 kept += 1
     return dst, kept
@@ -178,8 +184,29 @@ def _run(env_name, script, args, log, cancel=None):
                         raise Cancelled from None
                     raise RuntimeError("분석 시간이 초과되었습니다.") from None
     if p.returncode:
-        tail = Path(log).read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:]
-        raise RuntimeError(f"{script or 'KMA'} 실행 실패: {' '.join(tail)}")
+        raise RuntimeError(f"{script or 'KMA'} 실행 실패 (코드 {p.returncode}): {log_tail(log)}."
+                           f" {free_text(log)}")
+
+
+def log_tail(log, lines=4):
+    """로그의 마지막 여러 줄. 마지막 한 줄만 보면 '<no Python frame>' 처럼 뜻이 없다."""
+    try:
+        text = Path(log).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "로그를 읽지 못했습니다"
+    kept = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    skip = ("warning:", "deprecationwarning", "futurewarning")
+    body = [ln for ln in kept if not any(w in ln.lower() for w in skip)] or kept
+    return " | ".join(body[-lines:]) or "메시지 없음"
+
+
+def free_text(path):
+    """작업 폴더의 디스크 여유 공간. 중간 파일이 쌓여 생기는 실패를 가려내려고 적는다."""
+    try:
+        free = shutil.disk_usage(Path(path).parent).free
+    except OSError:
+        return ""
+    return f"({Path(path).anchor or '작업 폴더'} 남은 공간 {free / 2 ** 30:.1f} GB)"
 
 
 def _kill_tree(p):
@@ -540,10 +567,18 @@ def analyze(sample, srcs, species, workdir, min_depth, cancel=None, keep=True, p
             "serotype": "-", "O": "", "H1": "", "H2": "", "notes": "", "tool_note": "",
             "hits": [], "candidates": [], "part": part}
     fasta = species == "salmonella"
-    reads = workdir / ("reads.fasta" if fasta else "reads.fastq")
+    # 중간 파일은 압축해 둔다. 원본의 몇 배가 되면 디스크가 금방 찬다.
+    reads = workdir / ("reads.fasta.gz" if fasta else "reads.fastq.gz")
     try:
         shutil.rmtree(workdir, ignore_errors=True)
         workdir.mkdir(parents=True)
+        need = sum(Path(f).stat().st_size for f in srcs) * 4
+        free = shutil.disk_usage(workdir).free
+        if free < max(need, 2 * 2 ** 30):
+            raise InputError(
+                f"디스크 여유 공간이 부족합니다 – 남은 공간 {free / 2 ** 30:.1f} GB,"
+                f" 이 샘플에 필요한 공간 약 {need / 2 ** 30:.1f} GB."
+                f" 중간 파일은 {workdir.anchor or workdir} 에 만들어집니다")
         _note(progress, "FASTQ 읽는 중")
         base["reads"] = prepare_reads(srcs, reads, fasta, cancel)
         extra = {"part": part} if species == "ecoli" else {}
