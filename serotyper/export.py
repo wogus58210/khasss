@@ -8,11 +8,12 @@ COLUMNS = [("sample", "샘플"), ("species", "균종"), ("status", "상태"), ("
 CAND_COLUMNS = [("target", "항목"), ("antigen", "항원"), ("score", "k-mer 점수"), ("cutoff", "cutoff"),
                 ("mark", "비고"), ("ref", "Reference")]
 HIT_COLUMNS = [("ref", "Reference"), ("target", "항목"), ("gene", "유전자"), ("serotype", "항원"),
-               ("identity", "Identity %"), ("coverage", "Coverage %"), ("depth", "Depth")]
+               ("identity", "Identity %"), ("coverage", "Coverage %"), ("depth", "Depth"),
+               ("by", "판정 방법")]
 
 
 def workbook(rows, min_depths):
-    """min_depths: {"ecoli": 20, "salmonella": 20}"""
+    """min_depths: {"ecoli_O": 30, "ecoli_H": 2, "salmonella": 20}"""
     wb = Workbook()
     ws = wb.active
     ws.title = "결과"
@@ -35,8 +36,9 @@ def workbook(rows, min_depths):
     for row in rows:
         add(ws, [row[k] for k, _ in COLUMNS])
         for h in row["hits"]:
-            add(detail, [row["sample"]] + [h[k] for k, _ in HIT_COLUMNS])
+            add(detail, [row["sample"]] + [h.get(k, "") for k, _ in HIT_COLUMNS])
         for c in row.get("candidates", ()):
             add(cand, [row["sample"]] + [c[k] for k, _ in CAND_COLUMNS])
-    add(ws, ["최소 depth: 대장균 {ecoli:g}x, 살모넬라 {salmonella:g}x".format(**min_depths)])
+    add(ws, ["최소 depth: 대장균 O {ecoli_O:g}x, 대장균 H {ecoli_H:g}x,"
+             " 살모넬라 {salmonella:g}x".format(**min_depths)])
     return wb

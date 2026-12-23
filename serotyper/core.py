@@ -205,39 +205,101 @@ def read_res(res_file):
         return {r[0].strip(): tuple(float(r[c]) for c in cols) for r in rows}
 
 
-def summarize_ecoli(results, depths, min_depth):
-    hits, calls, flags = [], {}, []
+# O amplicon이 wzx의 일부만 덮으면 SerotypeFinder는 판정하지 못한다(coverage 기준 60%).
+# 그때는 같은 DB에 KMA로 맞춰 depth를 견준다. 실제 시료 15개에서 1위가 2위의 2배 이상이면
+# 기존 판정과 전부 일치했고, 1.5배 미만이면 전부 어긋났다. 그래서 2배를 기준으로 삼는다.
+MARGIN = 2.0
+# Nanopore read용 KMA 옵션. SerotypeFinder가 쓰는 -mrs 0.75는 오류가 많은 read를 거의 다 거른다.
+KMA_NANO = ["-bcNano", "-mrs", "0.3", "-e", "1.0",
+            "-gapopen", "-5", "-gapextend", "-1", "-penalty", "-3", "-reward", "1"]
+
+
+def ecoli_type(ref):
+    """SerotypeFinder ref 이름 → (유전자, 혈청형). 예: wzx_162_AB812065_O156 → ('wzx', 'O156')"""
+    parts = ref.split("_")
+    return parts[0], parts[-1]
+
+
+def floor_of(min_depth, kind):
+    """min_depth는 숫자이거나 {'O': 30, 'H': 2} 꼴이다."""
+    if isinstance(min_depth, dict):
+        return min_depth.get(kind, 0)
+    return min_depth
+
+
+def pick(best, min_depth, kind):
+    """{혈청형: depth} → (판정, 경고 목록). 1위가 2위의 MARGIN배 이상일 때만 판정한다."""
+    order = sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
+    if not order:
+        return "-", [f"{kind} type 검출 안 됨"]
+    (top, d1), *rest = order
+    if d1 < min_depth:
+        return "-", [f"{kind} type depth 부족 (최고 {d1:.1f}x, 기준 {min_depth:g}x)"]
+    d2 = rest[0][1] if rest else 0.0
+    if d2 and d1 < d2 * MARGIN:
+        return top, [f"{kind} type 1·2위가 가깝습니다 – {top} {d1:,.0f}x 대 {rest[0][0]} {d2:,.0f}x"
+                     f" ({d1 / d2:.2f}배, 기준 {MARGIN:g}배)"]
+    return top, []
+
+
+def kma_o_depth(reads, outdir, cancel=None, progress=None):
+    """SerotypeFinder의 O_type DB에 Nanopore 설정으로 직접 맞춘다. {ref: (identity, coverage, depth)}"""
+    _note(progress, "O depth 계산 중")
+    base = outdir / "o_depth"
+    _run("stf", None, ["-t_db", safe_root() / "serotypefinder_db/O_type", "-i", reads,
+                       "-o", base, "-t", THREADS] + KMA_NANO, outdir / "o_depth.log", cancel)
+    return read_res(base.with_suffix(".res"))
+
+
+def summarize_ecoli(results, depths, min_depth, kinds=("O", "H"), extra=None):
+    """SerotypeFinder 결과 → 결과 행. extra는 O의 depth 비교 결과(없으면 쓰지 않는다)."""
+    hits, calls, flags, notes = [], {}, [], []
     for kind, db in (("O", "O_type"), ("H", "H_type")):
+        if kind not in kinds:
+            continue
         found = results.get(db)
         found = found if isinstance(found, dict) else {}
         # 비슷한 allele끼리 read가 나뉘므로 혈청형+유전자별로 depth를 합친다.
-        depth = defaultdict(float)
+        per_gene = defaultdict(float)
         for name, h in found.items():
             d = depths.get(name, 0.0)
-            depth[h["serotype"], h["gene"]] += d
+            per_gene[h["serotype"], h["gene"]] += d
             hits.append({"target": kind, "ref": name, "gene": h["gene"], "serotype": h["serotype"],
-                         "identity": h["identity"], "coverage": h["coverage"], "depth": round(d, 1)})
+                         "identity": h["identity"], "coverage": h["coverage"], "depth": round(d, 1),
+                         "by": "SerotypeFinder"})
         best = defaultdict(float)
-        for (sero, _), d in depth.items():
+        for (sero, _), d in per_gene.items():
             best[sero] = max(best[sero], d)
-        passed = sorted((s for s, d in best.items() if d >= min_depth), key=lambda s: -best[s])
-        calls[kind] = " / ".join(passed) or "-"
-        if len(passed) > 1:
-            flags.append(f"{kind} type이 여러 개 검출됨")
-        elif not passed:
-            low = max(best.values(), default=0)
-            flags.append(f"{kind} type depth 부족 (최고 {low:.1f}x)" if best else f"{kind} type 검출 안 됨")
+        if not best and kind == "O" and extra:
+            for name, (ident, cov, d) in extra.items():
+                gene, sero = ecoli_type(name)
+                best[sero] = max(best[sero], d)
+                hits.append({"target": kind, "ref": name, "gene": gene, "serotype": sero,
+                             "identity": ident, "coverage": cov, "depth": round(d, 1),
+                             "by": "depth 비교"})
+            if best:
+                notes.append("O는 amplicon이 유전자의 일부만 덮어 SerotypeFinder의 coverage 기준(60%)에"
+                             " 못 미쳤습니다. 같은 DB에 KMA로 맞춘 depth로 견주었습니다"
+                             " – SerotypeFinder의 판정이 아닙니다")
+        call, flag = pick(best, floor_of(min_depth, kind), kind)
+        calls[kind] = call
+        flags += flag
     hits.sort(key=lambda h: (h["target"] != "O", -h["depth"]))
-    if calls["O"] == calls["H"] == "-":
+    o, h = calls.get("O", ""), calls.get("H", "")
+    if set(filter(None, calls.values())) <= {"-"}:
         status = FAIL
     else:
         status = REVIEW if flags else OK
     return {"species": "대장균", "tool": "SerotypeFinder 2.0.2", "status": status,
-            "serotype": f"{calls['O']}:{calls['H']}", "O": calls["O"], "H1": calls["H"], "H2": "",
-            "notes": "; ".join(flags), "hits": hits}
+            "serotype": f"{o or '-'}:{h or '-'}",
+            "O": "" if o == "-" else o, "H1": "" if h == "-" else h, "H2": "",
+            "part": "".join(k for k in ("O", "H") if k in kinds),
+            "notes": "; ".join(flags + notes), "hits": hits}
 
 
-def run_ecoli(reads, outdir, min_depth, n_reads=0, cancel=None, progress=None):
+def run_ecoli(reads, outdir, min_depth, n_reads=0, cancel=None, progress=None, part=""):
+    """part가 'O'면 O만, 'H'면 H만 본다. 비어 있으면 둘 다 본다."""
+    kinds = ("O",) if part == "O" else ("H",) if part == "H" else ("O", "H")
     outdir.mkdir(parents=True)
     _note(progress, "SerotypeFinder 실행 중")
     _run("stf", "serotypefinder", ["-i", reads, "-o", outdir, "-p", safe_root() / "serotypefinder_db", "-x"],
@@ -249,8 +311,13 @@ def run_ecoli(reads, outdir, min_depth, n_reads=0, cancel=None, progress=None):
             found = read_res(f)
             rows += len(found)
             depths.update({name: v[2] for name, v in found.items()})
-    result = summarize_ecoli(data["serotypefinder"]["results"], depths, min_depth)
-    if not rows:
+    extra = None
+    sf = data["serotypefinder"]["results"]
+    found_o = sf.get("O_type")
+    if "O" in kinds and not (isinstance(found_o, dict) and found_o):
+        extra = kma_o_depth(reads, outdir, cancel, progress)
+    result = summarize_ecoli(sf, depths, min_depth, kinds, extra)
+    if not rows and not extra:
         # SerotypeFinder는 KMA를 -mrs 0.75로 고정해 부른다. read 오류가 많으면 모두 걸러져
         # reference가 한 줄도 남지 않는다. 시료가 대장균이 아닌 경우와 구별되지 않는다.
         result["notes"] = "; ".join(filter(None, [
@@ -259,6 +326,26 @@ def run_ecoli(reads, outdir, min_depth, n_reads=0, cancel=None, progress=None):
             " Nanopore를 fast로 basecalling했다면 super-accuracy로 다시 만들어 시도해 보세요",
             result["notes"]]))
     return result
+
+
+def merge(parts):
+    """한 균주의 부분 결과(O 행, H 행)를 한 줄로 합친다."""
+    parts = [p for p in parts if p]
+    if len(parts) == 1:
+        return dict(parts[0])
+    out = dict(parts[0])
+    out["O"] = next((p["O"] for p in parts if p.get("part") in ("O", "OH") and p.get("O")), "")
+    out["H1"] = next((p["H1"] for p in parts if p.get("part") in ("H", "OH") and p.get("H1")), "")
+    out["serotype"] = f"{out['O'] or '-'}:{out['H1'] or '-'}"
+    out["reads"] = sum(p.get("reads", 0) for p in parts)
+    out["hits"] = [h for p in parts for h in p.get("hits", [])]
+    out["candidates"] = [c for p in parts for c in p.get("candidates", [])]
+    out["notes"] = "; ".join(dict.fromkeys(n for p in parts for n in p.get("notes", "").split("; ") if n))
+    out["tool_note"] = "\n".join(p.get("tool_note", "") for p in parts if p.get("tool_note"))
+    out["part"] = "".join(dict.fromkeys("".join(p.get("part", "") for p in parts)))
+    order = {OK: 0, REVIEW: 1, FAIL: 2, ERROR: 3}
+    out["status"] = max((p["status"] for p in parts), key=lambda s: order.get(s, 9))
+    return out
 
 
 # ---------- 살모넬라 ----------
@@ -291,7 +378,8 @@ def check_salmonella_depth(result, res, min_depth):
     for ref, (identity, coverage, depth) in res.items():
         target, gene, antigen = salmonella_target(ref)
         hits.append({"target": target, "ref": ref, "gene": gene, "serotype": antigen,
-                     "identity": identity, "coverage": coverage, "depth": round(depth, 1)})
+                     "identity": identity, "coverage": coverage, "depth": round(depth, 1),
+                     "by": "SeqSero2 판정 확인"})
         # O-1,3,19_not_in_3,10 등은 짧은 구분용 표지라 O group depth에 넣지 않는다.
         if target and not (target == "O" and "not_in" in gene):
             by_antigen[target][antigen] += depth
@@ -440,7 +528,7 @@ def run_salmonella(reads, outdir, min_depth, n_reads=0, cancel=None, progress=No
 RUNNERS = {"ecoli": ("대장균", run_ecoli), "salmonella": ("살모넬라", run_salmonella)}
 
 
-def analyze(sample, srcs, species, workdir, min_depth, cancel=None, keep=True, progress=None):
+def analyze(sample, srcs, species, workdir, min_depth, cancel=None, keep=True, progress=None, part=""):
     """샘플 하나를 분석한다. 실패하면 '오류' 행을 돌려주고, 중지하면 Cancelled를 낸다.
 
     srcs는 FASTQ 경로 하나 또는 목록(한 샘플로 합침). keep=False면 중간 파일을 지운다.
@@ -450,7 +538,7 @@ def analyze(sample, srcs, species, workdir, min_depth, cancel=None, keep=True, p
     workdir = Path(workdir).resolve() / species
     base = {"sample": sample, "species": label, "tool": "", "reads": 0, "status": ERROR,
             "serotype": "-", "O": "", "H1": "", "H2": "", "notes": "", "tool_note": "",
-            "hits": [], "candidates": []}
+            "hits": [], "candidates": [], "part": part}
     fasta = species == "salmonella"
     reads = workdir / ("reads.fasta" if fasta else "reads.fastq")
     try:
@@ -458,7 +546,8 @@ def analyze(sample, srcs, species, workdir, min_depth, cancel=None, keep=True, p
         workdir.mkdir(parents=True)
         _note(progress, "FASTQ 읽는 중")
         base["reads"] = prepare_reads(srcs, reads, fasta, cancel)
-        base.update(runner(reads, workdir / "out", min_depth, base["reads"], cancel, progress))
+        extra = {"part": part} if species == "ecoli" else {}
+        base.update(runner(reads, workdir / "out", min_depth, base["reads"], cancel, progress, **extra))
     except Cancelled:
         raise
     except Exception as e:

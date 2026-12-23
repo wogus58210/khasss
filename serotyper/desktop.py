@@ -1,6 +1,7 @@
 """윈도우 프로그램 화면. 실행: python -m serotyper.desktop"""
 import argparse
 import json
+import re
 import shutil
 import sys
 import threading
@@ -17,10 +18,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDoub
 from . import core, samples
 from .export import CAND_COLUMNS, HIT_COLUMNS, workbook
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 SPECIES = [("ecoli", "대장균"), ("salmonella", "살모넬라")]
-HEAD = ["샘플", "파일", "균종", "상태", "혈청형", "O", "H / H1", "H2", "read 수", "확인 사항"]
-SPECIES_COL, STATUS_COL = 2, 3
+# 대장균은 O와 H를 따로 증폭해 barcode를 나누는 경우가 있다. 같은 샘플 이름끼리 한 균주로 묶는다.
+PARTS = [("", "O+H"), ("O", "O만"), ("H", "H만")]
+DEPTHS = [("ecoli_O", "대장균 O", 30), ("ecoli_H", "대장균 H", 2), ("salmonella", "살모넬라", 20)]
+HEAD = ["샘플", "파일", "균종", "구분", "상태", "혈청형", "O", "H / H1", "H2", "read 수", "확인 사항"]
+SPECIES_COL, PART_COL, STATUS_COL = 2, 3, 4
 # 상태 배지 색: (글자, 배경)
 COLORS = {core.OK: ("#0f7b4f", "#dff3e6"), core.REVIEW: ("#8a5a00", "#fdf0d2"),
           core.FAIL: ("#9a2318", "#fbe0dd"), core.ERROR: ("#9a2318", "#fbe0dd"),
@@ -75,11 +79,11 @@ class Worker(QThread):
         folder = None
         try:
             folder = core.work_root() / uuid.uuid4().hex[:12]
-            for row, name, files, species in self.tasks:
+            for row, name, files, species, part in self.tasks:
                 self.started_row.emit(row)
                 self.finished_row.emit(row, core.analyze(
                     name, files, species, folder / str(row), self.min_depths[species], self.cancel,
-                    keep=False, progress=lambda text, r=row: self.step.emit(r, text)))
+                    keep=False, progress=lambda text, r=row: self.step.emit(r, text), part=part))
         except core.Cancelled:
             pass
         except Exception as e:
@@ -117,7 +121,7 @@ class Window(QMainWindow):
         self.setAcceptDrops(True)
         self.items = []  # 표의 행 순서와 같다: {"name", "files", "result"}
         self.worker = None
-        self.used_depth = {k: 20 for k, _ in SPECIES}
+        self.used_depth = {k: v for k, _, v in DEPTHS}
 
         def button(text, slot, name=""):
             b = QPushButton(text)
@@ -131,13 +135,14 @@ class Window(QMainWindow):
         self.remove = button("선택 삭제", self.remove_selected, "ghost")
         self.clear = button("모두 삭제", self.clear_all, "ghost")
         self.depth = {}
-        for key, _ in SPECIES:
+        for key, _, value in DEPTHS:
             spin = self.depth[key] = QDoubleSpinBox()
             spin.setRange(0, 1e6)
             spin.setDecimals(0)
-            spin.setValue(20)
+            spin.setValue(value)
             spin.setSuffix("x")
-            spin.setFixedWidth(78)
+            spin.setFixedWidth(72)
+        self.load_list = button("목록 불러오기", self.pick_list)
         self.start = button("분석 시작", self.run_analysis, "primary")
         self.stop = button("중지", self.stop_analysis, "ghost")
         self.save = button("Excel 저장", self.save_excel)
@@ -175,7 +180,7 @@ class Window(QMainWindow):
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(12, 9, 12, 9)
         lay.setSpacing(7)
-        for w in (self.add_files, self.add_folder):
+        for w in (self.add_files, self.add_folder, self.load_list):
             lay.addWidget(w)
         line = QFrame(frameShape=QFrame.VLine)
         line.setStyleSheet("color:#dde5e8;")
@@ -184,7 +189,7 @@ class Window(QMainWindow):
             lay.addWidget(w)
         lay.addStretch()
         lay.addWidget(QLabel("최소 depth", objectName="group"))
-        for key, text in SPECIES:
+        for key, text, _ in DEPTHS:
             lay.addWidget(QLabel(text, objectName="sub"))
             lay.addWidget(self.depth[key])
         lay.addSpacing(8)
@@ -199,16 +204,18 @@ class Window(QMainWindow):
         self.table = QTableWidget(0, len(HEAD))
         self.table.setHorizontalHeaderLabels(HEAD)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                   | QAbstractItemView.AnyKeyPressed)
         self.table.setShowGrid(False)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(38)
-        for col, width in enumerate((150, 56, 110, 100, 225, 64, 78, 64, 90)):
+        for col, width in enumerate((150, 56, 92, 78, 96, 205, 64, 78, 58, 86)):
             self.table.setColumnWidth(col, width)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Interactive)  # 열 너비를 끌어서 조절
         header.setSectionResizeMode(len(HEAD) - 1, QHeaderView.Stretch)
         self.table.itemSelectionChanged.connect(self.show_detail)
+        self.table.itemChanged.connect(self.on_name_edited)
         lay.addWidget(self.table)
         return card
 
@@ -264,6 +271,40 @@ class Window(QMainWindow):
         if folder:
             self.add([folder])
 
+    def pick_list(self):
+        path = QFileDialog.getOpenFileName(self, "샘플 목록", "", "목록 (*.csv *.tsv *.txt)")[0]
+        if path:
+            self.load_list_file(path)
+
+    def load_list_file(self, path):
+        """'barcode, 샘플 이름, 구분' 세 칸짜리 목록(csv/tsv)을 읽어 표에 채운다.
+
+        첫 칸은 표의 샘플 이름이나 파일 이름, 셋째 칸은 O / H(비우면 O+H)다.
+        """
+        keys = [k for k, _ in PARTS]
+        wanted = {}
+        for line in Path(path).read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            cells = [c.strip().strip('"') for c in re.split(r"[\t,;]", line)]
+            if len(cells) >= 2 and cells[0]:
+                wanted[samples.stem(cells[0]).lower()] = (cells[1], (cells + [""] * 3)[2])
+        found = 0
+        self.table.blockSignals(True)
+        for row, it in enumerate(self.items):
+            names = [it["name"].lower(), samples.stem(it["files"][0]).lower()]
+            hit = next((wanted[n] for n in names if n in wanted), None)
+            if not hit:
+                continue
+            found += 1
+            name, part = hit
+            if name:
+                self.table.item(row, 0).setText(name)
+            key = {"o": "O", "h": "H"}.get(part[:1].lower(), "")
+            self.table.cellWidget(row, PART_COL).setCurrentIndex(keys.index(key))
+        self.table.blockSignals(False)
+        self.redraw()
+        self.message.setText(f"목록에서 {found}개를 찾아 채웠습니다." if found else
+                             "목록의 이름이 표의 샘플 이름이나 파일 이름과 맞지 않습니다.")
+
     def add(self, paths):
         if not paths or self.worker:
             return
@@ -275,32 +316,70 @@ class Window(QMainWindow):
             self.table.insertRow(row)
             self.items.append({"name": name, "files": files, "result": None})
             for col in range(len(HEAD)):
-                self.table.setItem(row, col, QTableWidgetItem(""))
+                cell = QTableWidgetItem("")
+                if col:  # 샘플 이름만 고칠 수 있다
+                    cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
+                self.table.setItem(row, col, cell)
             self.set_text(row, 0, name)
             self.table.item(row, 0).setToolTip("\n".join(map(str, files[:20])))
             self.set_text(row, 1, f"{len(files)}개")
-            self.table.item(row, 8).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.table.item(row, HEAD.index("read 수")).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             self.table.item(row, len(HEAD) - 1).setForeground(QColor("#6b8086"))
-            font = self.table.item(row, 4).font()
+            sero = self.table.item(row, HEAD.index("혈청형"))
+            font = sero.font()
             font.setBold(True)
-            self.table.item(row, 4).setFont(font)
+            sero.setFont(font)
             combo = QComboBox()
             for key, text in SPECIES:
                 combo.addItem(text, key)
-            combo.currentIndexChanged.connect(lambda _, c=combo: self.reset_result(c))
+            combo.currentIndexChanged.connect(lambda _, c=combo: self.on_species_changed(c))
             self.table.setCellWidget(row, SPECIES_COL, combo)
+            part = QComboBox()
+            for key, text in PARTS:
+                part.addItem(text, key)
+            part.currentIndexChanged.connect(lambda _, c=part: self.reset_result(c, PART_COL))
+            self.table.setCellWidget(row, PART_COL, part)
             self.table.setCellWidget(row, STATUS_COL, badge("대기"))
             paint_badge(self.table.cellWidget(row, STATUS_COL), "대기")
-        self.message.setText(f"샘플 {len(found)}개를 추가했습니다. 균종을 확인하세요." if found
+        self.message.setText(f"샘플 {len(found)}개를 추가했습니다. 균종과 구분을 확인하세요." if found
                              else "새로 추가할 FASTQ 파일이 없습니다 (.fastq, .fq, .gz).")
         self.refresh()
 
-    def reset_result(self, combo):
+    def reset_result(self, combo, col=SPECIES_COL):
         for row, it in enumerate(self.items):
-            if self.table.cellWidget(row, SPECIES_COL) is combo and it["result"]:
+            if self.table.cellWidget(row, col) is combo and it["result"]:
                 it["result"] = None
-                self.show_result(row)
-        self.refresh()
+        self.redraw()
+
+    def on_species_changed(self, combo):
+        """살모넬라는 한 파일에 O와 H가 함께 있으므로 구분을 쓰지 않는다."""
+        for row in range(len(self.items)):
+            if self.table.cellWidget(row, SPECIES_COL) is combo:
+                part = self.table.cellWidget(row, PART_COL)
+                ecoli = combo.currentData() == "ecoli"
+                part.setEnabled(ecoli and not self.worker)
+                if not ecoli:
+                    part.setCurrentIndex(0)
+        self.reset_result(combo)
+
+    def on_name_edited(self, item):
+        if item.column() == 0 and not self.worker:
+            self.redraw()
+
+    def sample_name(self, row):
+        cell = self.table.item(row, 0)
+        return (cell.text().strip() if cell else "") or self.items[row]["name"]
+
+    def groups(self):
+        """샘플 이름 → 행 번호 목록. 같은 이름이면 한 균주로 묶는다."""
+        out = {}
+        for row in range(len(self.items)):
+            out.setdefault(self.sample_name(row), []).append(row)
+        return out
+
+    def merged(self, rows):
+        parts = [self.items[r]["result"] for r in rows if self.items[r]["result"]]
+        return core.merge(parts) if parts else None
 
     def remove_selected(self):
         for row in sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True):
@@ -315,16 +394,21 @@ class Window(QMainWindow):
 
     # ---- 분석 ----
     def run_analysis(self):
-        tasks = [(row, it["name"], it["files"], self.table.cellWidget(row, SPECIES_COL).currentData())
+        tasks = [(row, self.sample_name(row), it["files"],
+                  self.table.cellWidget(row, SPECIES_COL).currentData(),
+                  self.table.cellWidget(row, PART_COL).currentData() if
+                  self.table.cellWidget(row, SPECIES_COL).currentData() == "ecoli" else "")
                  for row, it in enumerate(self.items)]
-        for row, it in enumerate(self.items):
+        for it in self.items:
             it["result"] = None
-            self.show_result(row)
+        self.redraw()
         self.used_depth = {k: w.value() for k, w in self.depth.items()}
         self.bar.setRange(0, len(tasks))
         self.bar.setValue(0)
         self.bar.show()
-        self.worker = Worker(tasks, self.used_depth)
+        self.worker = Worker(tasks, {"ecoli": {"O": self.used_depth["ecoli_O"],
+                                               "H": self.used_depth["ecoli_H"]},
+                                    "salmonella": self.used_depth["salmonella"]})
         self.worker.started_row.connect(self.on_started)
         self.worker.step.connect(self.on_step)
         self.worker.finished_row.connect(self.on_result)
@@ -348,39 +432,48 @@ class Window(QMainWindow):
 
     def on_result(self, row, result):
         self.items[row]["result"] = result
-        self.show_result(row)
+        self.redraw()
         self.bar.setValue(self.bar.value() + 1)
-        self.show_detail()
 
     def on_done(self):
         self.worker.wait()
         self.worker = None
         done = [it for it in self.items if it["result"]]
-        for row, it in enumerate(self.items):
-            if not it["result"]:
-                paint_badge(self.table.cellWidget(row, STATUS_COL), "대기")
         self.bar.hide()
-        check = sum(it["result"]["status"] != core.OK for it in done)
-        self.message.setText(f"{len(self.items)}개 중 {len(done)}개를 분석했습니다. 확인이 필요한 샘플: {check}개")
+        rows = [r for r in self.results() if r]
+        check = sum(r["status"] != core.OK for r in rows)
+        self.message.setText(f"파일 {len(done)}개를 분석해 균주 {len(rows)}개가 나왔습니다."
+                             f" 확인이 필요한 균주: {check}개")
         self.refresh()
 
     # ---- 결과 ----
     def set_text(self, row, col, text):
         self.table.item(row, col).setText(str(text))
 
-    def show_result(self, row):
-        r = self.items[row]["result"]
-        values = [r[k] for k in ("serotype", "O", "H1", "H2", "reads", "notes")] if r else [""] * 6
-        if r:
-            values[4] = f"{r['reads']:,}"
-        for col, v in enumerate(values, STATUS_COL + 1):
-            self.set_text(row, col, v)
-        self.table.item(row, len(HEAD) - 1).setToolTip(values[-1])
-        paint_badge(self.table.cellWidget(row, STATUS_COL), r["status"] if r else "대기")
+    def results(self):
+        """균주별 합친 결과 (표 순서)."""
+        return [self.merged(rows) for rows in self.groups().values()]
+
+    def redraw(self):
+        """표의 결과 칸을 묶음 단위로 다시 그린다. 결과는 묶음의 첫 행에만 적는다."""
+        self.table.blockSignals(True)
+        for rows in self.groups().values():
+            r = self.merged(rows)
+            for n, row in enumerate(rows):
+                values = [""] * 6
+                if r and not n:
+                    values = [r["serotype"], r["O"], r["H1"], r["H2"], f"{r['reads']:,}", r["notes"]]
+                for col, v in enumerate(values, STATUS_COL + 1):
+                    self.set_text(row, col, v)
+                self.table.item(row, len(HEAD) - 1).setToolTip(values[-1])
+                own = self.items[row]["result"]
+                paint_badge(self.table.cellWidget(row, STATUS_COL), own["status"] if own else "대기")
+        self.table.blockSignals(False)
         self.update_counts()
+        self.show_detail()
 
     def update_counts(self):
-        seen = [it["result"]["status"] for it in self.items if it["result"]]
+        seen = [r["status"] for r in self.results() if r]
         for status, label in self.counts.items():
             n = seen.count(status)
             label.setText(f"{status} {n}")
@@ -396,8 +489,11 @@ class Window(QMainWindow):
         return "\n".join(p.toPlainText() for p in self.panes.values())
 
     def show_detail(self):
-        rows = {i.row() for i in self.table.selectedIndexes()}
-        r = self.items[min(rows)]["result"] if rows else None
+        picked = {i.row() for i in self.table.selectedIndexes()}
+        r = None
+        if picked:
+            name = self.sample_name(min(picked))
+            r = self.merged(self.groups().get(name, []))
         if not r:
             return self.clear_detail()
         self.detail_title.setText(f"{r['sample']}  ·  {r['serotype']}  [{r['status']}]")
@@ -408,7 +504,7 @@ class Window(QMainWindow):
             if h and h["serotype"] in (r.get(target), r.get("H1")):
                 lines.append(f"  {target:<3}: {h['gene']:<6} {h['serotype']:<8} "
                              f"depth {h['depth']:>10,.1f}x   identity {h['identity']:>6.2f}%   "
-                             f"coverage {h['coverage']:>6.2f}%")
+                             f"coverage {h['coverage']:>6.2f}%   {h.get('by', '')}")
         if len(lines) == 1:
             lines = ["판정에 쓰인 reference가 없습니다."]
         lines += ["", f"분석 도구   {r['tool'] or '-'}", f"read 수     {r['reads']:,}"]
@@ -438,7 +534,7 @@ class Window(QMainWindow):
 
     def write_excel(self, path):
         try:
-            workbook([it["result"] for it in self.items if it["result"]], self.used_depth).save(path)
+            workbook([r for r in self.results() if r], self.used_depth).save(path)
         except OSError as e:
             QMessageBox.warning(self, "저장 실패", f"파일이 Excel에서 열려 있으면 닫고 다시 저장하세요.\n{e}")
         else:
@@ -452,8 +548,14 @@ class Window(QMainWindow):
             w.setEnabled(some and not busy)
         for row in range(len(self.items)):
             self.table.cellWidget(row, SPECIES_COL).setEnabled(not busy)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers if busy else
+                                   QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.stop.setEnabled(busy)
         self.save.setEnabled(not busy and any(it["result"] for it in self.items))
+        self.load_list.setEnabled(not busy)
+        for row in range(len(self.items)):
+            ecoli = self.table.cellWidget(row, SPECIES_COL).currentData() == "ecoli"
+            self.table.cellWidget(row, PART_COL).setEnabled(ecoli and not busy)
         self.update_counts()
         self.show_detail()
 
@@ -482,7 +584,9 @@ def main():
         for i, item in enumerate(a.check):
             species, path = item.split("=", 1)
             for name, files in samples.find([path]):
-                rows.append(core.analyze(name, files, species, core.work_root() / f"check{i}", 20, keep=False))
+                depth = {"O": 30, "H": 2} if species == "ecoli" else 20
+                rows.append(core.analyze(name, files, species, core.work_root() / f"check{i}",
+                                         depth, keep=False))
         Path(a.out).write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
         return 0
     app = make_app()

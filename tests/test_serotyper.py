@@ -55,13 +55,13 @@ def pick(db, *prefixes):
     return [db[next(k for k in db if k.startswith(p))] for p in prefixes]
 
 
-def run(tmp_path, data, species, min_depth=20, limit=None):
+def run(tmp_path, data, species, min_depth=20, limit=None, part=""):
     src = tmp_path / "in"
     src.write_bytes(data)
     old = core.MAX_TOOL_READS
     core.MAX_TOOL_READS = limit or old
     try:
-        return core.analyze("s", src, species, tmp_path / "w", min_depth)
+        return core.analyze("s", src, species, tmp_path / "w", min_depth, part=part)
     finally:
         core.MAX_TOOL_READS = old
 
@@ -98,7 +98,9 @@ def test_low_depth_is_not_called(tmp_path, ec):
 def test_mixed_sample_needs_review(tmp_path, ec):
     seqs = [next(s for k, s in ec.items() if k.endswith(t)) for t in ("_O157", "_O26", "_H7")]
     r = run(tmp_path, reads(seqs, 60), "ecoli")
-    assert r["status"] == core.REVIEW and "O157" in r["O"] and "O26" in r["O"], r
+    # 1위를 적되 2위가 가까우면 경고한다 (실제 시료 15개로 정한 2배 기준)
+    assert r["status"] == core.REVIEW and r["O"] in ("O157", "O26"), r
+    assert "1·2위가 가깝습니다" in r["notes"] and "O26" in r["notes"] and "O157" in r["notes"], r
 
 
 @pytest.mark.parametrize("species", ["ecoli", "salmonella"])
@@ -231,3 +233,56 @@ def test_ecoli_without_any_hit_explains_why(tmp_path, sal):
     r = run(tmp_path, reads(pick(sal, "fliC_i_"), 60), "ecoli")
     assert r["status"] == core.FAIL and "reference에 맞은 read가 하나도 없습니다" in r["notes"], r
     assert "super-accuracy" in r["notes"]
+
+
+# ---- O와 H를 따로 증폭한 경우 ----
+
+def test_h_only_does_not_complain_about_o(tmp_path, ec):
+    """H amplicon만 넣은 행은 O가 없다고 경고하지 않는다."""
+    r = run(tmp_path, reads(pick(ec, "fliC_"), 60), "ecoli", part="H")
+    assert r["status"] == core.OK and r["H1"] and not r["O"], r
+    assert "O type" not in r["notes"], r
+
+
+def test_o_only_does_not_complain_about_h(tmp_path, ec):
+    seqs = [next(s for k, s in ec.items() if k.startswith(g) and k.endswith("_O157"))
+            for g in ("wzx", "wzy")]
+    r = run(tmp_path, reads(seqs, 60), "ecoli", part="O")
+    assert (r["O"], r["H1"], r["status"]) == ("O157", "", core.OK), r
+    assert "H type" not in r["notes"], r
+
+
+def test_partial_gene_falls_back_to_depth(tmp_path, ec):
+    """amplicon이 유전자의 일부만 덮으면 SerotypeFinder가 못 보므로 depth로 견준다."""
+    whole = next(s for k, s in ec.items() if k.startswith("wzx") and k.endswith("_O157"))
+    part = whole[len(whole) // 3: len(whole) // 3 * 2]       # 가운데 3분의 1만
+    r = run(tmp_path, reads([part], 400), "ecoli", min_depth={"O": 30, "H": 2}, part="O")
+    assert r["O"] == "O157" and r["status"] == core.OK, r
+    assert "SerotypeFinder의 판정이 아닙니다" in r["notes"], r
+    assert all(h["by"] == "depth 비교" for h in r["hits"]), r["hits"][:3]
+
+
+def test_merge_joins_o_and_h():
+    o = {"sample": "M1", "part": "O", "status": core.OK, "O": "O156", "H1": "", "H2": "",
+         "serotype": "O156:-", "reads": 10, "hits": [{"target": "O"}], "notes": "", "tool_note": ""}
+    h = dict(o, part="H", O="", H1="H2", serotype="-:H2", reads=20, hits=[{"target": "H"}])
+    m = core.merge([o, h])
+    assert (m["serotype"], m["O"], m["H1"], m["reads"], len(m["hits"])) == ("O156:H2", "O156", "H2", 30, 2)
+    assert m["status"] == core.OK
+
+
+def test_merge_keeps_the_worst_status():
+    a = {"part": "O", "status": core.OK, "O": "O156", "H1": "", "H2": "", "reads": 1,
+         "hits": [], "notes": "a", "tool_note": "", "serotype": "O156:-"}
+    b = dict(a, part="H", status=core.REVIEW, O="", H1="H2", notes="b")
+    assert core.merge([a, b])["status"] == core.REVIEW
+    assert core.merge([a, b])["notes"] == "a; b"
+
+
+def test_margin_rule():
+    assert core.pick({"O156": 352.0, "O6": 158.0}, 30, "O") == ("O156", [])
+    call, flags = core.pick({"O156": 293.0, "O177": 285.0}, 30, "O")
+    assert call == "O156" and "1·2위가 가깝습니다" in flags[0] and "1.03배" in flags[0]
+    assert core.pick({"H19": 2.2}, 2, "H") == ("H19", [])
+    assert core.pick({"O156": 5.0}, 30, "O")[0] == "-"
+    assert core.pick({}, 30, "O")[0] == "-"

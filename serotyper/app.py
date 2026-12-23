@@ -48,14 +48,17 @@ def create_job():
     species = {"both": ["ecoli", "salmonella"]}.get(
         request.form.get("species"), [request.form.get("species")])
     try:
-        min_depth = {s: float(request.form.get(f"min_depth_{s}", 20)) for s in core.RUNNERS}
+        flat = {"ecoli_O": 30, "ecoli_H": 2, "salmonella": 20}
+        flat = {k: float(request.form.get(f"min_depth_{k}", v)) for k, v in flat.items()}
+        min_depth = {"ecoli": {"O": flat["ecoli_O"], "H": flat["ecoli_H"]},
+                     "salmonella": flat["salmonella"], "_flat": flat}
     except ValueError:
         min_depth = {"": -1}
     if not files:
         return jsonify(error="FASTQ 파일을 선택하세요."), 400
     if any(s not in core.RUNNERS for s in species):
         return jsonify(error="균종을 선택하세요."), 400
-    if not all(0 <= d < float("inf") for d in min_depth.values()):
+    if not all(0 <= d < float("inf") for d in min_depth.get("_flat", {"": -1}).values()):
         return jsonify(error="최소 depth는 0 이상의 숫자여야 합니다."), 400
     bad = [f.filename for f in files if not samples.is_fastq(f.filename)]
     if bad:
@@ -91,7 +94,7 @@ def job_status(job_id):
 def excel(job_id):
     job = get_job(job_id)
     buf = io.BytesIO()
-    workbook(job["rows"], job["min_depth"]).save(buf)
+    workbook(job["rows"], job["min_depth"]["_flat"]).save(buf)
     buf.seek(0)
     return send_file(buf, as_attachment=True, download_name="serotype_results.xlsx")
 

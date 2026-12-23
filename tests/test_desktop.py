@@ -78,3 +78,52 @@ def test_window(tmp_path, ec, sal):
     w.close()
     left = core.work_root()
     assert not left.exists() or not any(d.is_dir() and len(d.name) == 12 for d in left.iterdir())
+
+
+def test_o_and_h_rows_make_one_strain(tmp_path, ec):
+    """O barcode와 H barcode에 같은 샘플 이름을 주면 한 균주로 묶인다."""
+    folder = tmp_path / "분리증폭"
+    folder.mkdir()
+    wzx, wzy, flic = [next(s for k, s in ec.items() if k.startswith(g) and k.endswith("_" + t))
+                      for g, t in (("wzx", "O157"), ("wzy", "O157"), ("fliC", "H7"))]
+    (folder / "barcode25.fastq.gz").write_bytes(gzip.compress(reads([wzx, wzy], 60)))
+    (folder / "barcode41.fastq.gz").write_bytes(gzip.compress(reads([flic], 60)))
+    app = desktop.make_app()
+    w = desktop.Window()
+    w.add([str(folder)])
+    row = {it["name"]: i for i, it in enumerate(w.items)}
+    for name, part, sample in (("barcode25", "O", "M664"), ("barcode41", "H", "M664")):
+        w.table.cellWidget(row[name], desktop.PART_COL).setCurrentIndex(
+            [k for k, _ in desktop.PARTS].index(part))
+        w.table.item(row[name], 0).setText(sample)
+    assert list(w.groups()) == ["M664"]
+    # 같은 내용을 목록 파일로도 채울 수 있다
+    for name in ("M664",):
+        pass
+    (tmp_path / "목록.csv").write_text("barcode,샘플,구분\nbarcode25,M664,O\nbarcode41,M664,H\n",
+                                      encoding="utf-8")
+    w.table.item(row["barcode25"], 0).setText("barcode25")
+    w.table.cellWidget(row["barcode25"], desktop.PART_COL).setCurrentIndex(0)
+    w.load_list_file(tmp_path / "목록.csv")
+    assert list(w.groups()) == ["M664"]
+    assert w.table.cellWidget(row["barcode25"], desktop.PART_COL).currentData() == "O"
+    w.run_analysis()
+    wait(app, w)
+    merged = w.results()
+    assert len(merged) == 1 and merged[0]["serotype"] == "O157:H7", merged
+    assert merged[0]["reads"] == 180 and merged[0]["status"] == core.OK
+    # 결과는 묶음의 첫 행에만 적는다
+    first, second = (row["barcode25"], row["barcode41"]) if row["barcode25"] < row["barcode41"] \
+        else (row["barcode41"], row["barcode25"])
+    sero = desktop.HEAD.index("혈청형")
+    assert w.table.item(first, sero).text() == "O157:H7"
+    assert w.table.item(second, sero).text() == ""
+    assert w.counts[core.OK].text() == "판정 1"
+    if os.environ.get("SHOT2"):
+        w.show()
+        w.table.selectRow(first)
+        app.processEvents()
+        w.grab().save(os.environ["SHOT2"])
+    w.write_excel(tmp_path / "결과.xlsx")
+    assert load_workbook(tmp_path / "결과.xlsx")["결과"].max_row == 3   # 머리글 + 균주 1 + 안내
+    w.close()
