@@ -367,28 +367,38 @@ def summarize_salmonella(row):
             "O": o, "H1": h1, "H2": h2, "notes": "; ".join(flags), "tool_note": note, "hits": []}
 
 
-def read_scores(log_file, top=5):
-    """SeqSero2가 남긴 ref별 k-mer 점수에서 항목마다 상위 몇 개를 읽는다.
+# SeqSero2가 항원을 인정하는 문턱 (SeqSero2_package.py의 get_kmer_dict)
+CUTOFF = {"O": 25, "H1": 40, "H2": 40}
 
-    판정이 비슷한 두 항원 사이에서 갈릴 때, 2순위와의 차이를 직접 보기 위한 것이다.
+
+def read_scores(log_file, calls, top=5):
+    """SeqSero2가 남긴 ref별 k-mer 점수를 항원별로 정리한다.
+
+    점수만 보면 높은지 낮은지 알 수 없어, 문턱값과 판정 여부를 함께 붙인다.
+    같은 항원의 ref가 여러 개면 가장 높은 것만 남겨, 2순위는 '다른 항원'이 되게 한다.
     """
-    best = defaultdict(list)
+    best = {}
     try:
         for line in log_file.read_text(encoding="utf-8", errors="replace").splitlines():
             name, _, value = line.partition("\t")
             try:
-                score = float(value)
+                score = round(float(value), 1)
             except ValueError:
                 continue
             target, _, antigen = salmonella_target(name)
-            if target:
-                best[target].append({"target": target, "antigen": antigen, "ref": name,
-                                     "score": round(score, 1)})
+            if target and score > best.get((target, antigen), (-1,))[0]:
+                best[target, antigen] = (score, name)
     except OSError:
         return []
     out = []
     for target in ("O", "H1", "H2"):
-        out += sorted(best[target], key=lambda c: -c["score"])[:top]
+        rows = sorted(((s, a, n) for (t, a), (s, n) in best.items() if t == target), reverse=True)
+        for score, antigen, name in rows[:top]:
+            mark = "← SeqSero2 판정" if antigen == calls.get(target) else ""
+            if score < CUTOFF[target]:
+                mark = (mark + " " if mark else "") + "문턱 미만"
+            out.append({"target": target, "antigen": antigen, "score": score,
+                        "cutoff": CUTOFF[target], "mark": mark, "ref": name})
     return out
 
 
@@ -400,7 +410,8 @@ def run_salmonella(reads, outdir, min_depth, n_reads=0, cancel=None, progress=No
          outdir / "run.log", cancel)
     with open(outdir / "result/SeqSero_result.tsv", newline="", encoding="utf-8") as fh:
         result = summarize_salmonella(next(csv.DictReader(fh, delimiter="\t")))
-    result["candidates"] = read_scores(outdir / "result/SeqSero_log.txt")
+    result["candidates"] = read_scores(outdir / "result/SeqSero_log.txt",
+                                       {k: result[k] for k in ("O", "H1", "H2")})
     if kept < n_reads:
         result["notes"] = "; ".join(filter(None, [
             f"SeqSero2는 read가 많을수록 메모리를 크게 쓰고 판정이 흔들려, 전체 {n_reads:,}개에서 "

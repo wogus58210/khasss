@@ -196,7 +196,9 @@ def test_big_sample_uses_fewer_reads_but_same_call(tmp_path, sal):
 
 def test_candidates_show_runner_up(tmp_path, sal):
     r = run(tmp_path, reads(pick(sal, *TYPHIMURIUM), 60), "salmonella")
-    top = {c["target"]: c for c in r["candidates"] if c["target"] in ("O", "H1", "H2")}
+    top = {}
+    for c in r["candidates"]:
+        top.setdefault(c["target"], c)
     assert top["H1"]["antigen"] == "i" and top["H2"]["antigen"] == "1,2" and top["O"]["antigen"] == "4", r["candidates"]
     assert all(c["score"] > 0 for c in r["candidates"])
 
@@ -209,3 +211,16 @@ def test_undetermined_target_is_a_hint_not_a_mixture(tmp_path, sal):
     assert r["O"] in ("", "-"), r
     assert "참고 – O는 정해지지 않았지만 ref에서는 4가 가장 높음" in r["notes"], r["notes"]
     assert "혼합" not in r["notes"], r["notes"]
+
+
+def test_candidate_scores_show_cutoff_and_other_antigens(tmp_path, sal):
+    r = run(tmp_path, reads(pick(sal, *TYPHIMURIUM), 60), "salmonella")
+    by = {}
+    for c in r["candidates"]:
+        by.setdefault(c["target"], []).append(c)
+    assert [c["cutoff"] for c in by["O"]][0] == 25 and by["H1"][0]["cutoff"] == 40
+    for target, call in (("O", "4"), ("H1", "i"), ("H2", "1,2")):
+        rows = by[target]
+        assert rows[0]["antigen"] == call and "SeqSero2 판정" in rows[0]["mark"], rows
+        assert len({c["antigen"] for c in rows}) == len(rows), "같은 항원이 여러 줄 나오면 안 된다"
+        assert all(c["score"] >= CUT or "문턱 미만" in c["mark"] for c in rows for CUT in (rows[0]["cutoff"],))
