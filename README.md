@@ -17,7 +17,7 @@ Nanopore amplicon FASTQ를 브라우저에서 올리면 혈청형을 표로 보�
 2. 압축을 모두 풀고 `Serotyper.exe`를 실행합니다.
 3. FASTQ 파일이나 폴더를 끌어다 놓고 균종을 고른 뒤 **분석 시작**을 누릅니다.
 
-`barcode01` 같은 폴더 안에 나뉜 FASTQ는 한 샘플로 합칩니다. 자세한 내용은 [읽어보세요.txt](windows/읽어보세요.txt)에 있습니다.
+`barcode01` 같은 폴더 안에 나뉜 FASTQ는 한 샘플로 합칩니다. 자세한 내용은 [readme.txt](windows/readme.txt)에 있습니다.
 
 KMA는 윈도우용 배포판이 없어 GitHub Actions에서 원본 소스를 MSYS2로 빌드합니다. 빌드할 때마다 가상 read로 exe의 결과를 확인합니다.
 

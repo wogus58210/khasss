@@ -15,9 +15,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDoub
                                QVBoxLayout, QWidget)
 
 from . import core, samples
-from .export import HIT_COLUMNS, workbook
+from .export import CAND_COLUMNS, HIT_COLUMNS, workbook
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 SPECIES = [("ecoli", "대장균"), ("salmonella", "살모넬라")]
 HEAD = ["샘플", "파일", "균종", "상태", "혈청형", "O", "H / H1", "H2", "read 수", "확인 사항"]
 SPECIES_COL, STATUS_COL = 2, 3
@@ -38,6 +38,7 @@ QPushButton#primary:disabled { background: #9cc0c4; border-color: #9cc0c4; }
 
 class Worker(QThread):
     started_row = Signal(int)
+    step = Signal(int, str)
     finished_row = Signal(int, dict)
     failed = Signal(str)
 
@@ -52,7 +53,8 @@ class Worker(QThread):
             for row, name, files, species in self.tasks:
                 self.started_row.emit(row)
                 self.finished_row.emit(row, core.analyze(
-                    name, files, species, folder / str(row), self.min_depths[species], self.cancel, keep=False))
+                    name, files, species, folder / str(row), self.min_depths[species], self.cancel,
+                    keep=False, progress=lambda text, r=row: self.step.emit(r, text)))
         except core.Cancelled:
             pass
         except Exception as e:
@@ -220,6 +222,7 @@ class Window(QMainWindow):
         self.bar.show()
         self.worker = Worker(tasks, self.used_depth)
         self.worker.started_row.connect(self.on_started)
+        self.worker.step.connect(lambda row, text: self.set_text(row, STATUS_COL, text))
         self.worker.finished_row.connect(self.on_result)
         self.worker.failed.connect(lambda m: QMessageBox.critical(self, "분석 오류", m))
         self.worker.finished.connect(self.on_done)
@@ -281,6 +284,10 @@ class Window(QMainWindow):
             cols = HIT_COLUMNS[1:] + HIT_COLUMNS[:1]  # 이름이 긴 Reference는 맨 뒤에
             lines += ["", "\t".join(t for _, t in cols)]
             lines += ["\t".join(str(h[k]) for k, _ in cols) for h in r["hits"]]
+            if r.get("candidates"):
+                lines += ["", "SeqSero2 k-mer 점수 (항목별 상위)",
+                          "\t".join(t for _, t in CAND_COLUMNS)]
+                lines += ["\t".join(str(c[k]) for k, _ in CAND_COLUMNS) for c in r["candidates"]]
             self.detail.setTabStopDistance(self.detail.fontMetrics().horizontalAdvance("0") * 16)
         if r["tool_note"]:
             lines += ["", "도구 메시지:", r["tool_note"]]

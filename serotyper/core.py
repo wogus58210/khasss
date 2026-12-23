@@ -23,6 +23,11 @@ FROZEN = getattr(sys, "frozen", False)
 RUNTIME = Path(os.environ.get("SEROTYPER_RUNTIME") or
                (Path(sys.executable).parent if FROZEN else ROOT) / "runtime")
 TIMEOUT = 3600
+THREADS = max(1, min(8, os.cpu_count() or 1))
+# SeqSero2는 파일 전체의 k-mer를 메모리에 올린다. read 1,000개마다 약 0.15 GB가 들어
+# Nanopore 한 barcode(수십만 read)를 그대로 주면 수십 GB가 필요하다.
+# 혈청형 판정은 k-mer가 있는지만 보므로 고르게 뽑은 일부로 충분하다 (depth는 전체 read로 따로 잰다).
+MAX_TOOL_READS = 5000
 TOOLS_VERSION = "2"  # 도구나 DB를 바꾸면 올린다 (윈도우에서 다시 복사)
 
 OK, REVIEW, FAIL, ERROR = "판정", "재확인", "판정불가", "오류"
@@ -34,6 +39,12 @@ class InputError(ValueError):
 
 class Cancelled(Exception):
     pass
+
+
+def _note(progress, text):
+    """진행 단계를 화면에 알린다."""
+    if progress:
+        progress(text)
 
 
 _safe = None
@@ -110,6 +121,22 @@ def prepare_reads(srcs, dst, fasta=False, cancel=None):
     if not total:
         raise InputError("read가 없는 빈 파일입니다.")
     return total
+
+
+def subsample(src, dst, total, limit=None):
+    """FASTA에서 전체에 고르게 limit개만 뽑아 dst에 쓴다. 더 적으면 src를 그대로 쓴다."""
+    limit = limit or MAX_TOOL_READS
+    if total <= limit:
+        return src, total
+    step = total / limit
+    kept = 0
+    with open(src, "rb") as fi, open(dst, "wb") as fo:
+        for i in range(total):
+            head, seq = fi.readline(), fi.readline()
+            if int(i / step) >= kept:
+                fo.write(head + seq)
+                kept += 1
+    return dst, kept
 
 
 def _command(env_dir, script):
@@ -210,8 +237,9 @@ def summarize_ecoli(results, depths, min_depth):
             "notes": "; ".join(flags), "hits": hits}
 
 
-def run_ecoli(reads, outdir, min_depth, cancel=None):
+def run_ecoli(reads, outdir, min_depth, n_reads=0, cancel=None, progress=None):
     outdir.mkdir(parents=True)
+    _note(progress, "SerotypeFinder 실행 중")
     _run("stf", "serotypefinder", ["-i", reads, "-o", outdir, "-p", safe_root() / "serotypefinder_db", "-x"],
          outdir / "run.log", cancel)
     data = json.loads((outdir / "data.json").read_text())
@@ -259,19 +287,29 @@ def check_salmonella_depth(result, res, min_depth):
     order = {"O": 0, "H1": 1, "H2": 2, "": 3}
     result["hits"] = sorted(hits, key=lambda h: (order[h["target"]], -h["depth"]))
 
+    best_id = defaultdict(float)
+    for ref, (identity, _c, depth) in res.items():
+        target, gene, antigen = salmonella_target(ref)
+        if target and depth >= by_antigen[target][antigen] * 0.5:
+            best_id[target, antigen] = max(best_id[target, antigen], identity)
+
     called, low, flags = {}, [], []
     for target, found in by_antigen.items():
         call = result[target]
         if call in ("", "-"):
-            depth = None
-        elif target == "O" and call in O_GENES:
+            # SeqSero2가 못 정한 항목은 혼합이 아니다. ref에서 가장 높은 것을 참고로 적는다.
+            top = max(found, key=lambda a: found[a], default=None)
+            if top is not None and found[top] >= max(min_depth, 1):
+                flags.append(f"참고 – {target}는 정해지지 않았지만 ref에서는 {top}가 가장 높음"
+                             f" ({found[top]:.0f}x, identity {best_id[target, top]:.0f}%)")
+            continue
+        if target == "O" and call in O_GENES:
             depth = min(sum(v[2] for ref, v in res.items() if ref.startswith(genes)) for genes in O_GENES[call])
         else:
             depth = found[call]
-        if depth is not None:
-            called[target] = depth
-            if depth < min_depth:
-                low.append(f"{target} {call} {depth:.1f}x")
+        called[target] = depth
+        if depth < min_depth:
+            low.append(f"{target} {call} {depth:.1f}x")
         ignore = {call} | (O_RELATED.get(call, set()) if target == "O" else set())
         limit = max(min_depth, 1, MIX_RATIO * (depth or 0))
         other = sorted((a for a, d in found.items() if a not in ignore and d >= limit), key=lambda a: -found[a])
@@ -329,15 +367,48 @@ def summarize_salmonella(row):
             "O": o, "H1": h1, "H2": h2, "notes": "; ".join(flags), "tool_note": note, "hits": []}
 
 
-def run_salmonella(reads, outdir, min_depth, cancel=None):
+def read_scores(log_file, top=5):
+    """SeqSero2가 남긴 ref별 k-mer 점수에서 항목마다 상위 몇 개를 읽는다.
+
+    판정이 비슷한 두 항원 사이에서 갈릴 때, 2순위와의 차이를 직접 보기 위한 것이다.
+    """
+    best = defaultdict(list)
+    try:
+        for line in log_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            name, _, value = line.partition("\t")
+            try:
+                score = float(value)
+            except ValueError:
+                continue
+            target, _, antigen = salmonella_target(name)
+            if target:
+                best[target].append({"target": target, "antigen": antigen, "ref": name,
+                                     "score": round(score, 1)})
+    except OSError:
+        return []
+    out = []
+    for target in ("O", "H1", "H2"):
+        out += sorted(best[target], key=lambda c: -c["score"])[:top]
+    return out
+
+
+def run_salmonella(reads, outdir, min_depth, n_reads=0, cancel=None, progress=None):
     outdir.mkdir(parents=True)
-    _run("ss2", "SeqSero2_package.py", ["-m", "k", "-t", "5", "-i", reads, "-d", outdir / "result"],
+    few, kept = subsample(reads, outdir / "sub.fasta", n_reads)
+    _note(progress, f"SeqSero2 실행 중 (read {kept:,}개)")
+    _run("ss2", "SeqSero2_package.py", ["-m", "k", "-t", "5", "-i", few, "-d", outdir / "result"],
          outdir / "run.log", cancel)
     with open(outdir / "result/SeqSero_result.tsv", newline="", encoding="utf-8") as fh:
         result = summarize_salmonella(next(csv.DictReader(fh, delimiter="\t")))
-    # SerotypeFinder가 KMA를 부를 때와 같은 옵션
-    _run("stf", None, ["-t_db", safe_root() / "ss2_kma/ref", "-i", reads, "-o", outdir / "kma", "-e", "1.0",
-                       "-mrs", "0.75", "-gapopen", "-5", "-gapextend", "-1", "-penalty", "-3", "-reward", "1"],
+    result["candidates"] = read_scores(outdir / "result/SeqSero_log.txt")
+    if kept < n_reads:
+        result["notes"] = "; ".join(filter(None, [
+            f"혈청형 판정은 read {kept:,}개로 했습니다 (전체 {n_reads:,}개)", result["notes"]]))
+    _note(progress, "depth 계산 중")
+    # Nanopore read는 오류가 많아 SerotypeFinder의 기본값(-mrs 0.75)으로는 대부분 걸러진다.
+    _run("stf", None, ["-t_db", safe_root() / "ss2_kma/ref", "-i", reads, "-o", outdir / "kma",
+                       "-t", THREADS, "-bcNano", "-mrs", "0.3", "-e", "1.0",
+                       "-gapopen", "-5", "-gapextend", "-1", "-penalty", "-3", "-reward", "1"],
          outdir / "run.log", cancel)
     return check_salmonella_depth(result, read_res(outdir / "kma.res"), min_depth)
 
@@ -345,7 +416,7 @@ def run_salmonella(reads, outdir, min_depth, cancel=None):
 RUNNERS = {"ecoli": ("대장균", run_ecoli), "salmonella": ("살모넬라", run_salmonella)}
 
 
-def analyze(sample, srcs, species, workdir, min_depth, cancel=None, keep=True):
+def analyze(sample, srcs, species, workdir, min_depth, cancel=None, keep=True, progress=None):
     """샘플 하나를 분석한다. 실패하면 '오류' 행을 돌려주고, 중지하면 Cancelled를 낸다.
 
     srcs는 FASTQ 경로 하나 또는 목록(한 샘플로 합침). keep=False면 중간 파일을 지운다.
@@ -354,14 +425,16 @@ def analyze(sample, srcs, species, workdir, min_depth, cancel=None, keep=True):
     label, runner = RUNNERS[species]
     workdir = Path(workdir).resolve() / species
     base = {"sample": sample, "species": label, "tool": "", "reads": 0, "status": ERROR,
-            "serotype": "-", "O": "", "H1": "", "H2": "", "notes": "", "tool_note": "", "hits": []}
+            "serotype": "-", "O": "", "H1": "", "H2": "", "notes": "", "tool_note": "",
+            "hits": [], "candidates": []}
     fasta = species == "salmonella"
     reads = workdir / ("reads.fasta" if fasta else "reads.fastq")
     try:
         shutil.rmtree(workdir, ignore_errors=True)
         workdir.mkdir(parents=True)
+        _note(progress, "FASTQ 읽는 중")
         base["reads"] = prepare_reads(srcs, reads, fasta, cancel)
-        base.update(runner(reads, workdir / "out", min_depth, cancel))
+        base.update(runner(reads, workdir / "out", min_depth, base["reads"], cancel, progress))
     except Cancelled:
         raise
     except Exception as e:

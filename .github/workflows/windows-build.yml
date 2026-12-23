@@ -57,7 +57,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --log-level WARN windows/serotyper.spec
           Copy-Item -Recurse C:\st\runtime dist\Serotyper\runtime
-          Copy-Item windows\읽어보세요.txt dist\Serotyper\
+          Copy-Item windows\readme.txt dist\Serotyper\
       - name: 만든 exe 확인 (한글·공백 폴더, 파이썬·도구가 PATH에 없는 상태)
         timeout-minutes: 5
         shell: pwsh

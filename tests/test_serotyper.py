@@ -55,10 +55,15 @@ def pick(db, *prefixes):
     return [db[next(k for k in db if k.startswith(p))] for p in prefixes]
 
 
-def run(tmp_path, data, species, min_depth=20):
+def run(tmp_path, data, species, min_depth=20, limit=None):
     src = tmp_path / "in"
     src.write_bytes(data)
-    return core.analyze("s", src, species, tmp_path / "w", min_depth)
+    old = core.MAX_TOOL_READS
+    core.MAX_TOOL_READS = limit or old
+    try:
+        return core.analyze("s", src, species, tmp_path / "w", min_depth)
+    finally:
+        core.MAX_TOOL_READS = old
 
 
 @pytest.mark.parametrize("o,h", [("O157", "H7"), ("O26", "H11"), ("O111", "H8"), ("O103", "H2"),
@@ -169,3 +174,38 @@ def test_salmonella_mix_needs_review(tmp_path, sal):
 def test_salmonella_multi_gene_o_groups(tmp_path, sal, genes, o):
     r = run(tmp_path, reads(pick(sal, *genes, "fliC_e,h", "fljB_1,5_"), 60), "salmonella")
     assert r["O"] == o and "depth 부족" not in r["notes"] and "혼합" not in r["notes"], r
+
+
+def test_subsample_keeps_requested_count(tmp_path):
+    src = tmp_path / "a.fasta"
+    src.write_text("".join(f">r{i}\nACGT{i}\n" for i in range(1000)))
+    dst, kept = core.subsample(src, tmp_path / "b.fasta", 1000, 100)
+    assert (dst, kept) == (tmp_path / "b.fasta", 100)
+    names = [l[1:] for l in dst.read_text().splitlines() if l.startswith(">")]
+    assert len(names) == 100 and names[0] == "r0" and names[-1] == "r990"  # 전체에 고르게
+    assert core.subsample(src, tmp_path / "c.fasta", 1000, 5000) == (src, 1000)
+
+
+def test_big_sample_uses_fewer_reads_but_same_call(tmp_path, sal):
+    data = reads(pick(sal, *TYPHIMURIUM), 60)
+    r = run(tmp_path, data, "salmonella", limit=50)
+    assert r["serotype"] == "Typhimurium (4:i:1,2)" and r["status"] == core.OK, r
+    assert "read 50개로 했습니다" in r["notes"], r["notes"]
+    assert max(h["depth"] for h in r["hits"]) > 50, "depth는 전체 read로 잰다"
+
+
+def test_candidates_show_runner_up(tmp_path, sal):
+    r = run(tmp_path, reads(pick(sal, *TYPHIMURIUM), 60), "salmonella")
+    top = {c["target"]: c for c in r["candidates"] if c["target"] in ("O", "H1", "H2")}
+    assert top["H1"]["antigen"] == "i" and top["H2"]["antigen"] == "1,2" and top["O"]["antigen"] == "4", r["candidates"]
+    assert all(c["score"] > 0 for c in r["candidates"])
+
+
+def test_undetermined_target_is_a_hint_not_a_mixture(tmp_path, sal):
+    # O 유전자를 일부만 넣어 SeqSero2가 O를 못 정하게 한다.
+    data = reads(pick(sal, "fliC_i_", "fljB_1,2_"), 60) + reads([sal[next(
+        k for k in sal if k.startswith("O-4_wzx"))][:260]], 300, 2)
+    r = run(tmp_path, data, "salmonella")
+    assert r["O"] in ("", "-"), r
+    assert "참고 – O는 정해지지 않았지만 ref에서는 4가 가장 높음" in r["notes"], r["notes"]
+    assert "혼합" not in r["notes"], r["notes"]
