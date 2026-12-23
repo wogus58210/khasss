@@ -285,7 +285,7 @@ class Window(QMainWindow):
             lines += ["", "\t".join(t for _, t in cols)]
             lines += ["\t".join(str(h[k]) for k, _ in cols) for h in r["hits"]]
             if r.get("candidates"):
-                lines += ["", "SeqSero2 k-mer 점수 – 문턱을 넘은 항원 중 가장 높은 것을 고릅니다"
+                lines += ["", "SeqSero2 k-mer 점수 – cutoff를 넘은 항원 중 가장 높은 것을 고릅니다"
                               " (O는 25점, H는 40점). 같은 항원의 reference는 가장 높은 것만 적었습니다.",
                           "\t".join(t for _, t in CAND_COLUMNS)]
                 lines += ["\t".join(str(c[k]) for k, _ in CAND_COLUMNS) for c in r["candidates"]]

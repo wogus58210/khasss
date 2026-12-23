@@ -223,4 +223,4 @@ def test_candidate_scores_show_cutoff_and_other_antigens(tmp_path, sal):
         rows = by[target]
         assert rows[0]["antigen"] == call and "SeqSero2 판정" in rows[0]["mark"], rows
         assert len({c["antigen"] for c in rows}) == len(rows), "같은 항원이 여러 줄 나오면 안 된다"
-        assert all(c["score"] >= CUT or "문턱 미만" in c["mark"] for c in rows for CUT in (rows[0]["cutoff"],))
+        assert all(c["score"] >= CUT or "cutoff 미만" in c["mark"] for c in rows for CUT in (rows[0]["cutoff"],))

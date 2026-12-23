@@ -367,14 +367,14 @@ def summarize_salmonella(row):
             "O": o, "H1": h1, "H2": h2, "notes": "; ".join(flags), "tool_note": note, "hits": []}
 
 
-# SeqSero2가 항원을 인정하는 문턱 (SeqSero2_package.py의 get_kmer_dict)
+# SeqSero2가 항원을 인정하는 cutoff (SeqSero2_package.py의 get_kmer_dict)
 CUTOFF = {"O": 25, "H1": 40, "H2": 40}
 
 
 def read_scores(log_file, calls, top=5):
     """SeqSero2가 남긴 ref별 k-mer 점수를 항원별로 정리한다.
 
-    점수만 보면 높은지 낮은지 알 수 없어, 문턱값과 판정 여부를 함께 붙인다.
+    점수만 보면 높은지 낮은지 알 수 없어, cutoff과 판정 여부를 함께 붙인다.
     같은 항원의 ref가 여러 개면 가장 높은 것만 남겨, 2순위는 '다른 항원'이 되게 한다.
     """
     best = {}
@@ -396,7 +396,7 @@ def read_scores(log_file, calls, top=5):
         for score, antigen, name in rows[:top]:
             mark = "← SeqSero2 판정" if antigen == calls.get(target) else ""
             if score < CUTOFF[target]:
-                mark = (mark + " " if mark else "") + "문턱 미만"
+                mark = (mark + " " if mark else "") + "cutoff 미만"
             out.append({"target": target, "antigen": antigen, "score": score,
                         "cutoff": CUTOFF[target], "mark": mark, "ref": name})
     return out

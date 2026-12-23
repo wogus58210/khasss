@@ -5,7 +5,7 @@ from openpyxl.styles import Font
 COLUMNS = [("sample", "샘플"), ("species", "균종"), ("status", "상태"), ("serotype", "혈청형"),
            ("O", "O"), ("H1", "H / H1"), ("H2", "H2"), ("reads", "read 수"),
            ("notes", "확인 사항"), ("tool", "분석 도구"), ("tool_note", "도구 원문 Note")]
-CAND_COLUMNS = [("target", "항목"), ("antigen", "항원"), ("score", "k-mer 점수"), ("cutoff", "문턱"),
+CAND_COLUMNS = [("target", "항목"), ("antigen", "항원"), ("score", "k-mer 점수"), ("cutoff", "cutoff"),
                 ("mark", "비고"), ("ref", "Reference")]
 HIT_COLUMNS = [("ref", "Reference"), ("target", "항목"), ("gene", "유전자"), ("serotype", "항원"),
                ("identity", "Identity %"), ("coverage", "Coverage %"), ("depth", "Depth")]
