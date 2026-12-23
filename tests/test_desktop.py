@@ -50,6 +50,7 @@ def test_window(tmp_path, ec, sal):
     row = {it["name"]: i for i, it in enumerate(w.items)}
     assert set(row) == {"barcode01", "살모넬라 1", "z손상"}
     w.table.cellWidget(row["살모넬라 1"], desktop.SPECIES_COL).setCurrentIndex(1)
+    assert not w.counts[core.OK].isVisible()
     w.run_analysis()
     assert not w.start.isEnabled() and w.stop.isEnabled()
     wait(app, w)
@@ -57,8 +58,10 @@ def test_window(tmp_path, ec, sal):
     assert got["barcode01"]["serotype"] == "O157:H7" and got["barcode01"]["reads"] == 120, got
     assert got["살모넬라 1"]["serotype"] == "Typhimurium (4:i:1,2)", got
     assert got["z손상"]["status"] == core.ERROR
+    assert w.counts[core.OK].text() == "판정 2" and w.counts[core.ERROR].text() == "오류 1"
+    assert w.table.cellWidget(row["barcode01"], desktop.STATUS_COL).label.text() == core.OK
     w.table.selectRow(row["barcode01"])
-    assert "fliC" in w.detail.toPlainText()
+    assert "fliC" in w.detail_text() and "판정 근거" in w.panes["요약"].toPlainText()
     if os.environ.get("SHOT"):
         app.processEvents()
         w.grab().save(os.environ["SHOT"])
