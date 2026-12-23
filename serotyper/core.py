@@ -50,6 +50,30 @@ def _note(progress, text):
 _safe = None
 
 
+# 분석에 꼭 있어야 하는 파일. 하나라도 없으면 실행이 알 수 없는 오류로 죽는다.
+NEEDED = ["usr/bin/kma.exe", "usr/bin/sh.exe"] if IS_WIN else ["stf/bin/kma"]
+NEEDED += ["stf/bin/serotypefinder", "ss2/bin/SeqSero2_package.py",
+           "serotypefinder_db/O_type.fsa", "ss2_kma/ref.comp.b"]
+
+
+def missing_files():
+    """사라진 프로그램 파일의 목록. 백신이나 보안 정책이 지우는 경우가 있다."""
+    gone = [n for n in NEEDED if not (RUNTIME / n).exists()]
+    if IS_WIN and FROZEN and not (Path(sys.executable).parent / "SerotyperTools.exe").exists():
+        gone.append("SerotyperTools.exe")
+    return gone
+
+
+def check_install():
+    gone = missing_files()
+    if gone:
+        where = Path(sys.executable).parent if FROZEN else RUNTIME
+        raise InputError(
+            f"프로그램 파일이 없습니다: {', '.join(gone[:4])}."
+            f" 백신이나 보안 정책이 지웠을 수 있습니다. 압축을 다시 풀고,"
+            f" 보안 담당자에게 '{where}' 폴더를 예외로 등록해 달라고 요청하세요")
+
+
 def safe_root():
     """도구는 경로에 공백이나 한글이 있으면 실패한다.
 
@@ -64,7 +88,10 @@ def safe_root():
     for base in (os.environ.get("PROGRAMDATA", r"C:\ProgramData"), r"C:\Users\Public"):
         dest = Path(base) / "Serotyper" / f"tools-{TOOLS_VERSION}"
         try:
-            if not (dest / "ready").exists():
+            # 'ready' 표시만 보면, 복사해 둔 파일이 지워져도 알아채지 못한다.
+            if not (dest / "ready").exists() or any(not (dest / n).exists() for n in NEEDED
+                                                    if not n.startswith("usr/")):
+                (dest / "ready").unlink(missing_ok=True)
                 for name in ("ss2", "ss2_kma", "stf", "serotypefinder_db"):
                     shutil.copytree(RUNTIME / name, dest / name, dirs_exist_ok=True)
                 (dest / "ready").touch()
@@ -184,8 +211,10 @@ def _run(env_name, script, args, log, cancel=None):
                         raise Cancelled from None
                     raise RuntimeError("분석 시간이 초과되었습니다.") from None
     if p.returncode:
-        raise RuntimeError(f"{script or 'KMA'} 실행 실패 (코드 {p.returncode}): {log_tail(log)}."
-                           f" {free_text(log)}")
+        gone = missing_files()
+        why = (f" 분석 도중 프로그램 파일이 사라졌습니다: {', '.join(gone[:4])}."
+               " 백신이나 보안 정책이 지웠을 수 있습니다" if gone else f" {free_text(log)}")
+        raise RuntimeError(f"{script or 'KMA'} 실행 실패 (코드 {p.returncode}): {log_tail(log)}.{why}")
 
 
 def log_tail(log, lines=4):
@@ -579,6 +608,7 @@ def analyze(sample, srcs, species, workdir, min_depth, cancel=None, keep=True, p
                 f"디스크 여유 공간이 부족합니다 – 남은 공간 {free / 2 ** 30:.1f} GB,"
                 f" 이 샘플에 필요한 공간 약 {need / 2 ** 30:.1f} GB."
                 f" 중간 파일은 {workdir.anchor or workdir} 에 만들어집니다")
+        check_install()
         _note(progress, "FASTQ 읽는 중")
         base["reads"] = prepare_reads(srcs, reads, fasta, cancel)
         extra = {"part": part} if species == "ecoli" else {}

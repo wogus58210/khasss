@@ -308,3 +308,12 @@ def test_low_disk_space_is_reported(tmp_path, monkeypatch, ec):
     assert r["status"] == core.ERROR and "디스크 여유 공간이 부족합니다" in r["notes"], r
     assert "0.1 GB" in r["notes"], r["notes"]
     assert sh.disk_usage  # 원래 함수는 그대로다
+
+
+def test_deleted_program_file_is_reported(tmp_path, monkeypatch, ec):
+    """회사 보안 정책이 exe 를 지우면 알 수 없는 오류로 죽는다. 무엇이 없는지 알려 준다."""
+    monkeypatch.setattr(core, "NEEDED", core.NEEDED + ["usr/bin/없는파일.exe"])
+    r = run(tmp_path, reads(pick(ec, "fliC_"), 10), "ecoli")
+    assert r["status"] == core.ERROR, r
+    assert "프로그램 파일이 없습니다" in r["notes"] and "없는파일.exe" in r["notes"], r["notes"]
+    assert "보안" in r["notes"], r["notes"]

@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDoub
 from . import core, samples
 from .export import CAND_COLUMNS, HIT_COLUMNS, workbook
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 SPECIES = [("ecoli", "대장균"), ("salmonella", "살모넬라")]
 # 대장균은 O와 H를 따로 증폭해 barcode를 나누는 경우가 있다. 같은 샘플 이름끼리 한 균주로 묶는다.
 PARTS = [("", "O+H"), ("O", "O만"), ("H", "H만")]
@@ -162,6 +162,10 @@ class Window(QMainWindow):
         outer.addLayout(self._footer())
         self.setCentralWidget(page)
         self.refresh()
+        gone = core.missing_files()
+        if gone:
+            self.message.setText(f"프로그램 파일이 없습니다: {', '.join(gone[:3])}."
+                                 " 압축을 다시 풀어 주세요.")
 
     def _header(self):
         row = QHBoxLayout()
