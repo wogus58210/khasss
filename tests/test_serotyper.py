@@ -190,7 +190,7 @@ def test_big_sample_uses_fewer_reads_but_same_call(tmp_path, sal):
     data = reads(pick(sal, *TYPHIMURIUM), 60)
     r = run(tmp_path, data, "salmonella", limit=50)
     assert r["serotype"] == "Typhimurium (4:i:1,2)" and r["status"] == core.OK, r
-    assert "read 50개로 했습니다" in r["notes"], r["notes"]
+    assert "고르게 뽑은 50개로 혈청형을 정했습니다" in r["notes"], r["notes"]
     assert max(h["depth"] for h in r["hits"]) > 50, "depth는 전체 read로 잰다"
 
 

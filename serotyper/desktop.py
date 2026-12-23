@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDoub
 from . import core, samples
 from .export import CAND_COLUMNS, HIT_COLUMNS, workbook
 
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 SPECIES = [("ecoli", "대장균"), ("salmonella", "살모넬라")]
 HEAD = ["샘플", "파일", "균종", "상태", "혈청형", "O", "H / H1", "H2", "read 수", "확인 사항"]
 SPECIES_COL, STATUS_COL = 2, 3

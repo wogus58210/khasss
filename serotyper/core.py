@@ -403,7 +403,9 @@ def run_salmonella(reads, outdir, min_depth, n_reads=0, cancel=None, progress=No
     result["candidates"] = read_scores(outdir / "result/SeqSero_log.txt")
     if kept < n_reads:
         result["notes"] = "; ".join(filter(None, [
-            f"혈청형 판정은 read {kept:,}개로 했습니다 (전체 {n_reads:,}개)", result["notes"]]))
+            f"SeqSero2는 read가 많을수록 메모리를 크게 쓰고 판정이 흔들려, 전체 {n_reads:,}개에서 "
+            f"고르게 뽑은 {kept:,}개로 혈청형을 정했습니다 (depth는 전체 read로 쟀습니다)",
+            result["notes"]]))
     _note(progress, "depth 계산 중")
     # Nanopore read는 오류가 많아 SerotypeFinder의 기본값(-mrs 0.75)으로는 대부분 걸러진다.
     _run("stf", None, ["-t_db", safe_root() / "ss2_kma/ref", "-i", reads, "-o", outdir / "kma",
