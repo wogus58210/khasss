@@ -224,3 +224,10 @@ def test_candidate_scores_show_cutoff_and_other_antigens(tmp_path, sal):
         assert rows[0]["antigen"] == call and "SeqSero2 판정" in rows[0]["mark"], rows
         assert len({c["antigen"] for c in rows}) == len(rows), "같은 항원이 여러 줄 나오면 안 된다"
         assert all(c["score"] >= CUT or "cutoff 미만" in c["mark"] for c in rows for CUT in (rows[0]["cutoff"],))
+
+
+def test_ecoli_without_any_hit_explains_why(tmp_path, sal):
+    # 대장균 DB에 맞지 않는 read를 대장균으로 분석한다.
+    r = run(tmp_path, reads(pick(sal, "fliC_i_"), 60), "ecoli")
+    assert r["status"] == core.FAIL and "reference에 맞은 read가 하나도 없습니다" in r["notes"], r
+    assert "super-accuracy" in r["notes"]

@@ -243,11 +243,22 @@ def run_ecoli(reads, outdir, min_depth, n_reads=0, cancel=None, progress=None):
     _run("stf", "serotypefinder", ["-i", reads, "-o", outdir, "-p", safe_root() / "serotypefinder_db", "-x"],
          outdir / "run.log", cancel)
     data = json.loads((outdir / "data.json").read_text())
-    depths = {}
+    depths, rows = {}, 0
     for db in ("O_type", "H_type"):
         for f in outdir.glob(f"kma_{db}_*.res"):
-            depths.update({name: v[2] for name, v in read_res(f).items()})
-    return summarize_ecoli(data["serotypefinder"]["results"], depths, min_depth)
+            found = read_res(f)
+            rows += len(found)
+            depths.update({name: v[2] for name, v in found.items()})
+    result = summarize_ecoli(data["serotypefinder"]["results"], depths, min_depth)
+    if not rows:
+        # SerotypeFinder는 KMA를 -mrs 0.75로 고정해 부른다. read 오류가 많으면 모두 걸러져
+        # reference가 한 줄도 남지 않는다. 시료가 대장균이 아닌 경우와 구별되지 않는다.
+        result["notes"] = "; ".join(filter(None, [
+            "reference에 맞은 read가 하나도 없습니다 – 대장균이 아니거나, read 오류율이 높아"
+            " SerotypeFinder의 기준(-mrs 0.75)을 넘지 못한 경우입니다."
+            " Nanopore를 fast로 basecalling했다면 super-accuracy로 다시 만들어 시도해 보세요",
+            result["notes"]]))
+    return result
 
 
 # ---------- 살모넬라 ----------
